@@ -1,4 +1,4 @@
-/* SubFeed for X: two switches.
+/* SubFeed for X: two switches and a period.
 
    "Minimalist" hides X's right column (news, trends, who to follow, footer)
    except its search bar and these switches, leaves only Home,
@@ -13,7 +13,8 @@
    "Never twice": when it is on, X's home
    timeline (For you and Following) leaves out
    - posts you have already read (on screen for about a second, anywhere on X),
-   - posts older than 72 hours; the Following feed simply ends there.
+   - posts older than the period you choose on the card, in days (3 until you
+     change it); the Following feed simply ends there.
 
    Posts are removed from X's own timeline responses before X renders them,
    so a reload paints only what is left: nothing flashes, collapses or jumps,
@@ -24,11 +25,16 @@
    why it runs in the page's world, at document_start. */
 (() => {
   "use strict";
-  const VERSION = "0.8.0";
+  const VERSION = "0.9.0";
   const HOUR = 3600e3;
-  const MAX_AGE = 72 * HOUR;
-  const FORGET = 14 * 24 * HOUR; // read posts are remembered this long
+  const DAY = 24 * HOUR;
+  const DAYS = 3; // the period, until you choose another
+  const MAX_DAYS = 30;
+  const FORGET = MAX_DAYS * DAY; // read posts are remembered as long as the longest period
   const KEY = "subfeed";
+  // The period has a key of its own: a copy of this script from before 0.9, still
+  // running in a tab that was open, rewrites KEY with only what it knows.
+  const DAYS_KEY = KEY + ".days";
   const TIMELINE = /\/graphql\/[\w-]+\/(HomeTimeline|HomeLatestTimeline)(?:[?/]|$)/;
   const GRAPHQL = /\/graphql\/[\w-]+\/(\w+)(?:[?/]|$)/;
   const STATUS = /\/status\/(\d+)/;
@@ -59,18 +65,28 @@
       localStorage.setItem(KEY, JSON.stringify(S));
     } catch {}
   }
+  function readDays() {
+    let n = NaN;
+    try {
+      n = parseInt(localStorage.getItem(DAYS_KEY), 10);
+    } catch {}
+    return n >= 1 && n <= MAX_DAYS ? n : DAYS;
+  }
+  let days = readDays();
+  const inDays = (n) => (n === 1 ? "1 day" : `${n} days`);
   let running = false; // false in a copy that steps aside (see below)
   function adopt() {
     const disk = read();
     S.on = disk.on;
     S.min = disk.min;
+    days = readDays();
     Object.assign(S.seen, disk.seen);
     minimal();
     if (!running) return;
     paint();
     homeTabs();
   }
-  addEventListener("storage", (e) => e.key === KEY && adopt()); // another tab
+  addEventListener("storage", (e) => (e.key === KEY || e.key === DAYS_KEY) && adopt()); // another tab
   // sync.js merged in posts read on another browser or device
   addEventListener("message", (e) => e.source === window && e.data?.subfeed === "adopt" && adopt());
   addEventListener("pagehide", () => saveTimer && save());
@@ -163,6 +179,8 @@
   // ---------- the filter
   const stats = { responses: 0, read: 0, old: 0, cut: 0 };
   let forYouShown = false; // Home's last timeline was For you, emptied by Minimalist
+  let stoppedShort = false; // ...or ran out of time before the end of the period
+  let skipping = 0; // read posts passed so far, while looking for an unread one
   const idTime = (id) => {
     try {
       return Number(BigInt(id) >> 22n) + EPOCH;
@@ -259,7 +277,7 @@
       }
     }
     if (!S.on) return r;
-    const cutoff = Date.now() - MAX_AGE;
+    const cutoff = Date.now() - days * DAY;
     let reachedOld = false;
     for (const ins of instructions) {
       if (ins.type !== "TimelineAddEntries" || !Array.isArray(ins.entries)) continue;
@@ -287,8 +305,8 @@
         if (ins.type === "TimelineAddEntries" && Array.isArray(ins.entries)) ins.entries = ins.entries.filter((e) => e.content?.cursorType);
       }
     }
-    // Following runs newest first: past 72 h there is nothing left to show,
-    // so tell X the timeline ends here (it then stops fetching older pages).
+    // Following runs newest first: past the period there is nothing left to
+    // show, so tell X the timeline ends here (it then stops fetching older pages).
     r.end = reachedOld && req.op === "HomeLatestTimeline" && !req.ranked;
     if (r.end && !instructions.some(isEnd)) instructions.push({ type: "TimelineTerminateTimeline", direction: "Bottom" });
     return r;
@@ -299,8 +317,10 @@
   // the response, older pages are fetched with X's own request and merged in.
   const WANT = 10; // unread posts to aim for before X draws the page...
   const SOFT = 1500; // ...for this long (ms); after that, whatever was found
-  const BUDGET = 8000; // ms, while nothing unread was found; X shows its spinner
-  const MAX_PAGES = 30;
+  // While nothing unread was found (X shows its spinner): the longer the period,
+  // the more read posts there can be to get past.
+  const budget = () => Math.min(30e3, 8000 * Math.max(1, days / DAYS)); // ms
+  const maxPages = () => Math.min(90, 30 * Math.max(1, days / DAYS));
   const tops = new Set(); // cursors X uses to poll for newer posts: never topped up
 
   function cursorOf(json, type) {
@@ -420,8 +440,9 @@
     const t0 = Date.now();
     // Only a first load or X's "load older" is topped up, never its polls for newer posts.
     if (S.on && !r.forYou && !tops.has(req.cursor)) {
-      const wanted = () => (total.kept ? total.kept < WANT && Date.now() - t0 < SOFT : Date.now() - t0 < BUDGET);
-      while (!total.end && total.pages < MAX_PAGES && wanted()) {
+      let empty = 0;
+      const wanted = () => (total.kept ? total.kept < WANT && Date.now() - t0 < SOFT : Date.now() - t0 < budget());
+      while (!total.end && total.pages < maxPages() && wanted()) {
         const cursor = cursorOf(json, "Bottom");
         if (!cursor) break;
         const res = await more(req, cursor);
@@ -437,7 +458,15 @@
         total.cut += p.cut;
         total.end = total.end || p.end;
         merge(json, res.json);
+        // Past the oldest post X will serve, its pages are empty but for cursors.
+        empty = p.read + p.old + p.kept ? 0 : empty + 1;
+        if (empty > 1) break;
+        skipping = total.kept || Date.now() - t0 < SOFT ? 0 : total.read;
+        paint();
       }
+      skipping = 0;
+      // Out of time or refused, with older posts still to look at.
+      total.short = !total.kept && !total.end && empty < 2 && !!cursorOf(json, "Bottom");
     }
     const top = cursorOf(json, "Top");
     if (top) tops.add(top);
@@ -450,9 +479,12 @@
     stats.read += r.read;
     stats.old += r.old;
     stats.cut += r.cut || 0;
-    log({ op: req.op, method: req.method, count: req.count, cursor: req.cursor ? (tops.has(req.cursor) ? "top" : "more") : "first", read: r.read, old: r.old, kept: r.kept, cut: r.cut, end: r.end, pages: r.pages || 0, ms, fail: r.fail, held: !!req.held, ctx: req.ctx, ranked: req.ranked, ...req.shape });
+    log({ op: req.op, method: req.method, count: req.count, cursor: req.cursor ? (tops.has(req.cursor) ? "top" : "more") : "first", read: r.read, old: r.old, kept: r.kept, cut: r.cut, end: r.end, short: r.short, pages: r.pages || 0, ms, fail: r.fail, held: !!req.held, ctx: req.ctx, ranked: req.ranked, ...req.shape });
     paint();
-    if (!req.cursor) forYouShown = !!r.forYou;
+    if (!req.cursor) {
+      forYouShown = !!r.forYou;
+      stoppedShort = !!r.short;
+    }
     if ((S.on || r.forYou) && !req.cursor && !r.kept) watchEmpty();
   }
 
@@ -585,7 +617,7 @@
   const card = { state: "" };
   function writeLog() {
     try {
-      localStorage.setItem(KEY + ".log", JSON.stringify({ v: VERSION, on: S.on, min: S.min, stats, card, recent }));
+      localStorage.setItem(KEY + ".log", JSON.stringify({ v: VERSION, on: S.on, min: S.min, days, stats, card, recent }));
     } catch {}
   }
   function log(row) {
@@ -651,22 +683,21 @@
   // ---------- the switches, in X's right column
   const CSS = `
     :host {
-      --fg: #0f1419; --muted: #536471; --line: #eff3f4; --track: #cfd9de; --hover: rgba(15, 20, 25, 0.03);
+      --fg: #0f1419; --muted: #536471; --line: #eff3f4; --track: #cfd9de; --hover: rgba(15, 20, 25, 0.03); --press: rgba(15, 20, 25, 0.08);
       --accent: #1d9bf0; --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
       all: initial; display: block; margin: 0 0 16px;
       font-family: TwitterChirp, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
       -webkit-font-smoothing: antialiased;
     }
-    :host([theme="dim"]) { --fg: #f7f9f9; --muted: #8b98a5; --line: #38444d; --track: #425364; --hover: rgba(247, 249, 249, 0.03); }
-    :host([theme="dark"]) { --fg: #e7e9ea; --muted: #71767b; --line: #2f3336; --track: #3e4144; --hover: rgba(231, 233, 234, 0.03); }
+    :host([theme="dim"]) { --fg: #f7f9f9; --muted: #8b98a5; --line: #38444d; --track: #425364; --hover: rgba(247, 249, 249, 0.03); --press: rgba(247, 249, 249, 0.1); }
+    :host([theme="dark"]) { --fg: #e7e9ea; --muted: #71767b; --line: #2f3336; --track: #3e4144; --hover: rgba(231, 233, 234, 0.03); --press: rgba(231, 233, 234, 0.1); }
     .card { border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
-    button {
-      all: unset; box-sizing: border-box; width: 100%; display: flex; align-items: center; gap: 12px;
-      padding: 12px 16px; cursor: pointer; transition: background-color 0.2s;
-    }
-    button + button { border-top: 1px solid var(--line); }
-    button:hover { background: var(--hover); }
+    button { all: unset; box-sizing: border-box; cursor: pointer; transition: background-color 0.2s, opacity 0.2s; }
     button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+    .row { box-sizing: border-box; width: 100%; display: flex; align-items: center; gap: 12px; padding: 12px 16px; }
+    .row + .row { border-top: 1px solid var(--line); }
+    .row[hidden] { display: none; }
+    button.row:hover { background: var(--hover); }
     .text { flex: 1; min-width: 0; display: grid; gap: 2px; }
     .title { color: var(--fg); font-size: 15px; font-weight: 700; line-height: 20px; }
     .sub { color: var(--muted); font-size: 13px; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -675,6 +706,17 @@
       content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
       background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2); transition: transform 0.2s var(--ease);
     }
+    .step { flex: none; display: flex; align-items: center; gap: 2px; margin-right: -10px; }
+    .step button { width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; color: var(--fg); }
+    .step button:hover:not(:disabled) { background: var(--press); }
+    .step button:disabled { opacity: 0.3; cursor: default; }
+    .step svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; }
+    .step input {
+      all: unset; box-sizing: border-box; width: 30px; height: 28px; border-radius: 6px; text-align: center; cursor: text;
+      color: var(--fg); font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums;
+    }
+    .step input:hover { background: var(--press); }
+    .step input:focus { outline: 2px solid var(--accent); outline-offset: -2px; background: none; }
     [aria-checked="true"] .knob { background: var(--accent); }
     [aria-checked="true"] .knob::after { transform: translateX(16px); }
   `;
@@ -690,12 +732,57 @@
     const sheet = new CSSStyleSheet();
     sheet.replaceSync(CSS);
     root.adoptedStyleSheets = [sheet];
-    const row = (title) => `<button role="switch" aria-checked="false"><span class="text"><span class="title">${title}</span><span class="sub"></span></span><span class="knob"></span></button>`;
-    root.innerHTML = `<div class="card">${row("Never twice")}${row("Minimalist")}</div>`;
-    const [never, min] = [...root.querySelectorAll("button")].map((button) => ({ button, sub: button.querySelector(".sub") }));
-    ui = { never, min };
+    const row = (title) => `<button class="row" role="switch" aria-checked="false"><span class="text"><span class="title">${title}</span><span class="sub"></span></span><span class="knob"></span></button>`;
+    const icon = (d) => `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="${d}"/></svg>`;
+    const period = `<div class="row" role="group" aria-label="Period" hidden><span class="text"><span class="title">Period</span><span class="sub"></span></span>
+      <span class="step"><button aria-label="One day less">${icon("M3 8h10")}</button><input inputmode="numeric" maxlength="2" autocomplete="off" aria-label="Days"><button aria-label="One day more">${icon("M3 8h10M8 3v10")}</button></span></div>`;
+    root.innerHTML = `<div class="card">${row("Never twice")}${period}${row("Minimalist")}</div>`;
+    const [never, min] = [...root.querySelectorAll("[role=switch]")].map((button) => ({ button, sub: button.querySelector(".sub") }));
+    const group = root.querySelector("[role=group]");
+    const [less, more] = group.querySelectorAll("button");
+    ui = { never, min, period: { row: group, sub: group.querySelector(".sub"), less, more, input: group.querySelector("input") } };
     never.button.addEventListener("click", toggle);
     min.button.addEventListener("click", toggleMin);
+    less.addEventListener("click", () => setDays(days - 1));
+    more.addEventListener("click", () => setDays(days + 1));
+    const { input } = ui.period;
+    input.addEventListener("focus", () => input.select());
+    input.addEventListener("input", () => {
+      const digits = input.value.replace(/\D/g, "");
+      if (digits !== input.value) input.value = digits;
+    });
+    input.addEventListener("change", () => setDays(parseInt(input.value, 10)));
+    input.addEventListener("blur", showDays); // an empty field goes back to the period it had
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") input.blur();
+      else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+        e.preventDefault();
+        setDays(days + (e.key === "ArrowUp" ? 1 : -1));
+        input.value = String(days);
+        input.select();
+      }
+    });
+    // X's keyboard shortcuts are not for a field X doesn't know about.
+    for (const type of ["keydown", "keypress", "keyup"]) input.addEventListener(type, (e) => e.stopPropagation());
+  }
+
+  function showDays() {
+    ui.period.input.value = String(days);
+  }
+
+  // The period applies to what X loads next, so Home is reloaded once the
+  // clicking stops, unless it is back to what this page was loaded with.
+  const loadedDays = days;
+  let daysTimer = 0;
+  function setDays(n) {
+    if (!Number.isFinite(n)) return;
+    days = Math.min(MAX_DAYS, Math.max(1, n));
+    try {
+      localStorage.setItem(DAYS_KEY, String(days));
+    } catch {}
+    paint();
+    clearTimeout(daysTimer);
+    daysTimer = setTimeout(() => days !== loadedDays && S.on && location.pathname === "/home" && location.reload(), 900);
   }
 
   function toggle() {
@@ -716,10 +803,11 @@
   function subtitle() {
     if (!S.on) return "Off";
     if (broken) return "Not filtering: X changed how it loads posts";
+    if (skipping) return `Skipping posts you’ve read: ${skipping}`;
     const parts = [];
     if (stats.read) parts.push(`${stats.read} read`);
-    if (stats.old) parts.push(`${stats.old} older than 72 h`);
-    return parts.length ? `Hid ${parts.join(" · ")}` : "Hides read posts and anything over 72 h";
+    if (stats.old) parts.push(`${stats.old} older than ${inDays(days)}`);
+    return parts.length ? `Hid ${parts.join(" · ")}` : `Hides read posts and anything over ${inDays(days)}`;
   }
 
   function theme() {
@@ -730,11 +818,17 @@
   function paint() {
     if (!ui) return;
     if (ticks % 8 === 0 || !host.hasAttribute("theme")) host.setAttribute("theme", theme());
-    const next = `${S.on}|${S.min}|${subtitle()}`;
+    const next = `${S.on}|${S.min}|${days}|${subtitle()}`;
     if (next === painted) return;
     painted = next;
     ui.never.button.setAttribute("aria-checked", String(S.on));
     ui.never.sub.textContent = subtitle();
+    const { row, sub, less, more, input } = ui.period;
+    row.hidden = !S.on; // it is Never twice's
+    sub.textContent = `Posts from the last ${days === 1 ? "day" : inDays(days)}`;
+    less.disabled = days <= 1;
+    more.disabled = days >= MAX_DAYS;
+    if (host.shadowRoot.activeElement !== input) showDays();
     ui.min.button.setAttribute("aria-checked", String(S.min));
     ui.min.sub.textContent = S.min ? "Hides ads, suggestions, trends, menu extras" : "Off";
   }
@@ -903,7 +997,7 @@
       .join(" ");
   }
 
-  // Everything from the last 72 h is read: X would greet you like a brand
+  // Everything from the period is read: X would greet you like a brand
   // new account ("Welcome to X!"), so its empty state says what happened.
   function caughtUp() {
     if (location.pathname !== "/home" || !(forYouShown || (S.on && (stats.read || stats.old)))) return false;
@@ -912,7 +1006,9 @@
     // For you, emptied by Minimalist, for the moment before Following opens.
     const [head, body] = forYouShown
       ? ["Following only", "Home shows the people you follow, newest first."]
-      : ["You’re all caught up", "You’ve read everything new from the people you follow. New posts will show up here."];
+      : stoppedShort
+        ? ["Nothing unread yet", `You’ve read the newest posts, and there are older ones from the last ${inDays(days)} left to check. Reload to try again, or choose a shorter period.`]
+        : ["You’re all caught up", "You’ve read everything new from the people you follow. New posts will show up here."];
     relabel(box.querySelector('[data-testid="empty_state_header_text"]'), head);
     relabel(box.querySelector('[data-testid="empty_state_body_text"]'), body);
     const button = box.querySelector('[data-testid="empty_state_button_text"]');

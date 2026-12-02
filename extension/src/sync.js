@@ -17,7 +17,7 @@
   "use strict";
   const KEY = "subfeed";
   const SYNC = "subfeed.sync"; // {since: server cursor, pushed: newest read time sent}
-  const FORGET = 14 * 24 * 3600e3; // as long as page.js remembers a read post
+  const FORGET = 30 * 24 * 3600e3; // as long as page.js remembers a read post
   const EVERY = 30e3;
   if (window.top !== window || globalThis.__subfeedSync) return;
   globalThis.__subfeedSync = true;

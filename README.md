@@ -1,17 +1,17 @@
 # SubFeed for X
 
-A browser extension that adds two switches to X (Twitter) on the web.
+A browser extension that adds two switches and a period to X (Twitter) on the web.
 
-- **Never twice** hides the posts you have already read, and anything older than 72 hours, from your Home timeline.
+- **Never twice** hides the posts you have already read, and anything older than the period you choose (3 days at first), from your Home timeline.
 - **Minimalist** hides the news, trends, "who to follow" and the footer in the right column, every left-menu item except Home, Notifications, Profile and Post, and Home's tab bar, so Home always shows Following, newest first. It also takes ads and suggested posts and people out of every timeline, and Grok and Premium prompts out of the page.
 
-![X with Minimalist on: three menu items, the Post button, the Following timeline with no tab bar, and the two switches under the search bar](docs/minimalist.png)
+![X with Minimalist on: three menu items, the Post button, the Following timeline with no tab bar, and the switches and period under the search bar](docs/minimalist.png)
 
-The switches sit at the top of X's right column, under the search bar. That's all the interface there is: no popup, no settings page, no account.
+The switches and the period sit at the top of X's right column, under the search bar. That's all the interface there is: no popup, no settings page, no account.
 
 <p>
-  <img src="docs/switches-light.png" width="380" alt="The switches in X's light theme">
-  <img src="docs/switches-dark.png" width="380" alt="The switches in X's dark theme">
+  <img src="docs/switches-light.png" width="380" alt="The switches and the period in X's light theme">
+  <img src="docs/switches-dark.png" width="380" alt="The switches and the period in X's dark theme">
 </p>
 
 ## Install
@@ -42,10 +42,12 @@ Firefox and Safari are not supported yet. If you want to port it, see [CONTRIBUT
 
 - A post counts as read once it has been on your screen for about a second, anywhere on X. Reposts of a post you've read are hidden too.
 - Read posts are dropped from X's timeline data before X draws anything, so nothing appears and then disappears, and the page doesn't jump.
-- On **Following**, the timeline ends at 72 hours. On **For you**, posts older than 72 hours are dropped wherever they appear.
-- If every page is already read, the extension fetches older pages before X draws the first one, so you don't get X's empty "Welcome to X!" page. When you have read everything from the last 72 hours, X says "You're all caught up".
-- The switch's subtitle counts what it hid in this tab: "Hid 54 read · 7 older than 72 h".
+- On **Following**, the timeline ends where your period does. On **For you**, posts older than the period are dropped wherever they appear.
+- If every page is already read, the extension fetches older pages before X draws the first one, so you don't get X's empty "Welcome to X!" page. When you have read everything from your period, X says "You're all caught up". Getting past many read posts can take a while (up to 30 seconds on a long period); the subtitle counts them, and if time runs out X says "Nothing unread yet" instead.
+- The switch's subtitle counts what it hid in this tab: "Hid 54 read · 7 older than 3 days".
 - Conversations stay whole while any post in them is new to you. Ads are left alone (Minimalist removes them).
+
+**Period** shows under Never twice while it is on: how far back Home goes, from 1 to 30 days. Away from X for a week? Set it to 7, with − and + or by typing the number, and Home reloads with every unread post of the week. It stays at what you chose, in this browser. X itself may stop serving Following before a long period is over, when the people you follow post a lot.
 
 **Minimalist** applies at once, with no reload. With it on:
 
@@ -71,14 +73,15 @@ If you read X in more than one browser or on more than one computer, Never twice
 
 Every 30 seconds while an X tab is in front, and whenever you switch to or away from it, the extension sends the ids of posts read since its last call and gets back those read elsewhere. The server sees post ids and the time each was read, nothing else.
 
-The call takes `{"since": <cursor>, "seen": {"<post id>": <ms epoch>, ...}}` and answers `{"seq": <new cursor>, "seen": {...}}` with the posts other places sent after `since` (the first call sends 0). Keep posts 14 days, as the extension does. `sync.json` is in `.gitignore`, so a clone keeps it out of git.
+The call takes `{"since": <cursor>, "seen": {"<post id>": <ms epoch>, ...}}` and answers `{"seq": <new cursor>, "seen": {...}}` with the posts other places sent after `since` (the first call sends 0). Keep posts 30 days, as the extension does. `sync.json` is in `.gitignore`, so a clone keeps it out of git.
 
 ## Privacy
 
 - The extension asks for no permissions and runs only on `x.com`.
 - It sends nothing anywhere unless you set up [Sync](#sync-optional), and then only read post ids, to your own server. Otherwise it makes no requests of its own, except to repeat X's own timeline request one page further down, to your X session, when the pages so far were all read.
 - What it remembers stays in your browser, in x.com's local storage:
-  - `subfeed`: the two switches, and the ids of posts you read in the last 14 days (older ones are forgotten);
+  - `subfeed`: the two switches, and the ids of posts you read in the last 30 days (older ones are forgotten);
+  - `subfeed.days`: the period, once you have changed it;
   - `subfeed.sync`: with Sync on, where this browser is in the server's list, and how many posts the last call sent and got;
   - `subfeed.log` and `subfeed.layout`: a short log of the last timeline responses and of what the switches hid, for bug reports. It holds counts and entry types, never what a post says or who wrote it.
 
@@ -88,13 +91,13 @@ To start over, remove those keys in DevTools (Application, Local storage, `https
 
 X's web app loads timelines with `XMLHttpRequest` and reads `responseText`. The extension runs in the page itself at `document_start` and wraps those reads for the `HomeTimeline` and `HomeLatestTimeline` GraphQL calls, removing read and old posts before X's code sees them. With Minimalist on, it also reads X's other GraphQL timelines and drops the entries X marks as ads or suggestions (`promoted-…`, `who-to-follow-…`, `tweetdetailrelatedtweets-…` and the like); a response with none of them is passed on untouched. Minimalist's look is one stylesheet, keyed to X's `data-testid` attributes and links, that the extension adds to the page before X draws it, plus one click on Home's Following tab when another tab is open.
 
-All of it is in [`extension/src/page.js`](extension/src/page.js), about 950 commented lines with no dependencies and no build step. The optional sync is [`extension/src/sync.js`](extension/src/sync.js), which talks to the server through [`extension/src/background.js`](extension/src/background.js).
+All of it is in [`extension/src/page.js`](extension/src/page.js), about 1,050 commented lines with no dependencies and no build step. The optional sync is [`extension/src/sync.js`](extension/src/sync.js), which talks to the server through [`extension/src/background.js`](extension/src/background.js).
 
 X changes its web app often. If it changes how timelines load, the switch's subtitle says "Not filtering: X changed how it loads posts". Please [open an issue](https://github.com/Soren-Starck/subfeed-for-x/issues/new/choose) when you see that, or when Minimalist misses something.
 
 ## Contributing
 
-Bug reports, fixes and ports are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to run the extension against a local copy of X's page and run the tests, which take about a minute.
+Bug reports, fixes and ports are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to run the extension against a local copy of X's page and run the tests, which take about four minutes.
 
 ## License
 

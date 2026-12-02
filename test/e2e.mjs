@@ -1,5 +1,5 @@
 // End-to-end check of the extension on the X stand-in (dev/): filter before
-// render, 72 h end of feed, read marking, reload, both switches, two copies.
+// render, end of feed, the period, read marking, reload, both switches, two copies.
 // Run it with node test/run.mjs, which starts a browser and the stand-in.
 // SHOTS=1 also saves the screenshots in docs/.
 import { openPage, sleep } from "./cdp.mjs";
@@ -54,10 +54,10 @@ const sideState = () =>
     const shown = (el) => !!el && el.getBoundingClientRect().height > 0 && getComputedStyle(el).visibility !== "hidden";
     return { menuSeen: [...(window.__menuSeen || [])].sort().join(), menuNow: [...document.querySelectorAll("${MENU}")].filter(shown).map((el) => el.getAttribute("aria-label") || el.tagName).sort().join(),
       seen: [...(window.__sideSeen || [])], visible: [...sc.querySelectorAll("${BLOCKS}")].filter(shown).length,
-      search: shown(sc.querySelector("form[role=search]")), card: shown(host), min: host?.shadowRoot.querySelectorAll("button")[1].getAttribute("aria-checked"),
-      sub: host?.shadowRoot.querySelectorAll(".sub")[1].textContent, noReload: window.__noReload === 1, store: JSON.parse(localStorage.getItem("subfeed")) };
+      search: shown(sc.querySelector("form[role=search]")), card: shown(host), min: host?.shadowRoot.querySelectorAll("[role=switch]")[1].getAttribute("aria-checked"),
+      sub: host?.shadowRoot.querySelectorAll("[role=switch] .sub")[1].textContent, noReload: window.__noReload === 1, store: JSON.parse(localStorage.getItem("subfeed")) };
   })())`).then(JSON.parse);
-const clickMin = () => page.eval(`window.__noReload = 1; document.querySelector("subfeed-switch").shadowRoot.querySelectorAll("button")[1].click(); 1`);
+const clickMin = () => page.eval(`window.__noReload = 1; document.querySelector("subfeed-switch").shadowRoot.querySelectorAll("[role=switch]")[1].click(); 1`);
 const load = async (ms = 1500) => {
   await page.goto(URL_ + (process.env.THEME ? "?theme=" + process.env.THEME : ""), ms);
 };
@@ -90,7 +90,7 @@ await scrollToEnd(8);
 s = await state();
 check("on: no more requests after the end", s.requests === reqAtEnd, `requests ${reqAtEnd} -> ${s.requests}`);
 check("on: ads untouched", s.ads >= 1, `ads=${s.ads}`);
-check("on: card counts old posts", /older than 72 h/.test(s.card?.sub || ""), s.card?.sub);
+check("on: card counts old posts", /older than 3 days$/.test(s.card?.sub || ""), s.card?.sub);
 
 // 3. Read some posts, reload: they're gone, and nothing was removed on screen.
 await setStore(true);
@@ -120,6 +120,7 @@ const read80 = await dev("/__ids?upto=81");
 const firstUnread = read80.pop();
 await page.goto(URL_, 300);
 await setStore(true, Object.fromEntries(read80.map((id) => [id, Date.now()])));
+await sleep(600); // the page just left can still be loading one more
 await dev("/__reset");
 await load(2500);
 s = await state();
@@ -147,6 +148,119 @@ check("caught up: empty state relabeled, button hidden", s.empty?.header === "Yo
 check("caught up: feed ended at 72 h, X asked once", s.atBottom === true && s.requests === 1, `atBottom=${s.atBottom} X requests=${s.requests} served=${served.length}`);
 console.log("log:", JSON.stringify(s.log?.recent?.slice(-1)));
 
+// 3d. Read all the way to the oldest post X will serve: X's pages are then empty
+// but for cursors, for ever. That is caught up too, and the paging stops there.
+await dev("/__endless?on=1");
+const every = await dev("/__ids?upto=452");
+const readAll = Object.fromEntries(every.map((id) => [id, Date.now()]));
+const setDays = (n) => page.eval(`localStorage.setItem("subfeed.days", "${n}"); 1`);
+await setStore(true, readAll);
+await setDays(30);
+await dev("/__reset");
+await load(7000);
+s = await state();
+served = await dev("/__log");
+check("30 days, all X serves is read: caught up, no endless paging", s.empty?.header === "You’re all caught up" && Math.max(...served) <= 25, `${s.empty?.header} pages=${served.length}`);
+await dev("/__endless?on=0");
+// X too slow to get past everything read: it says so instead of "caught up".
+await dev("/__slow?s=2.5");
+await setStore(true, readAll);
+await dev("/__reset");
+await page.goto(URL_, 8000);
+const during = (await state()).card?.sub;
+await sleep(6500);
+s = await state();
+check("out of time among read posts: counts them while it looks", /^Skipping posts you’ve read: \d+$/.test(during || ""), during);
+check("out of time among read posts: not called caught up", s.empty?.header === "Nothing unread yet" && s.empty?.button === "none" && s.log?.recent?.at(-1)?.short === true, JSON.stringify(s.empty));
+await dev("/__slow?s=0.15");
+
+// 3e. The period. On its own the feed goes back 98 h: 3 days end it, 4 show more
+// and end it at 96 h, 1 ends it at 24 h, 7 show all of it.
+const period = () =>
+  page.eval(`JSON.stringify((() => {
+    const row = document.querySelector("subfeed-switch").shadowRoot.querySelector("[role=group]");
+    const [less, more] = row.querySelectorAll("button");
+    return { shown: row.getBoundingClientRect().height > 0, sub: row.querySelector(".sub").textContent, value: row.querySelector("input").value,
+      less: !less.disabled, more: !more.disabled, stored: localStorage.getItem("subfeed.days"), noReload: window.__noReload === 1 };
+  })())`).then(JSON.parse);
+const step = (i, times = 1) => page.eval(`window.__noReload = 1; { const b = document.querySelector("subfeed-switch").shadowRoot.querySelectorAll("[role=group] button")[${i}]; for (let n = 0; n < ${times}; n++) b.click(); } 1`);
+const oldest = (s) => Math.max(...s.ages.filter((a, i) => !s.adIds.includes(s.ids[i]) && !s.reposted.includes(s.ids[i])));
+await setStore(false);
+await load();
+let p = await period();
+check("period: not shown while Never twice is off", !p.shown, JSON.stringify(p));
+await setStore(true);
+await load();
+p = await period();
+check("period: 3 days at first", p.shown && p.value === "3" && p.sub === "Posts from the last 3 days" && p.less && p.more && p.stored === null, JSON.stringify(p));
+await step(1);
+p = await period();
+check("period: one more day, saved at once, Home reloads a moment later", p.value === "4" && p.stored === "4" && p.noReload, JSON.stringify(p));
+await sleep(2500);
+p = await period();
+await scrollToEnd();
+s = await state();
+check("period 4 days: Home reloaded, posts up to 96 h, and the feed ends there", !p.noReload && p.value === "4" && oldest(s) > 94 && oldest(s) < 96 && s.atBottom === true, `oldest=${oldest(s).toFixed(1)} h atBottom=${s.atBottom}`);
+check("period 4 days: the count says so, and the log", /older than 4 days$/.test(s.card?.sub || "") && s.log?.days === 4, s.card?.sub);
+await page.eval("window.scrollTo(0, 0); 1");
+await step(1);
+await step(0);
+await sleep(1500);
+p = await period();
+check("period: back to where it was, no reload", p.noReload && p.value === "4", JSON.stringify(p));
+await step(0, 8);
+p = await period();
+check("period: 1 day is the least", p.value === "1" && p.stored === "1" && !p.less && p.more && p.sub === "Posts from the last day", JSON.stringify(p));
+await sleep(2500);
+await scrollToEnd(12);
+s = await state();
+check("period 1 day: nothing older than 24 h, and the feed ends there", oldest(s) < 24 && oldest(s) > 22 && s.atBottom === true, `oldest=${oldest(s).toFixed(1)} h`);
+await page.eval("window.scrollTo(0, 0); 1");
+// Typed in, like a person: X's keyboard shortcuts must not hear it.
+const type = async (text, key = "Enter") => {
+  await page.eval(`window.__heard = 0; document.addEventListener("keydown", () => window.__heard++); document.querySelector("subfeed-switch").shadowRoot.querySelector("input").focus(); 1`);
+  if (text) await page.send("Input.insertText", { text });
+  for (const type of ["keyDown", "keyUp"]) await page.send("Input.dispatchKeyEvent", { type, key, code: key, windowsVirtualKeyCode: { Enter: 13, ArrowUp: 38, ArrowDown: 40 }[key] });
+  return Number(await page.eval("window.__heard"));
+};
+await page.eval("window.__noReload = 1; 1");
+let heard = await type("x7");
+p = await period();
+check("period: 7 typed in, letters dropped, X's shortcuts hear nothing", p.value === "7" && p.stored === "7" && heard === 0 && p.sub === "Posts from the last 7 days", `${JSON.stringify(p)} heard=${heard}`);
+await sleep(2500);
+p = await period();
+await scrollToEnd();
+s = await state();
+check("period 7 days: Home reloaded with every post X has", !p.noReload && oldest(s) > 97 && s.ids.length > 400, `oldest=${oldest(s).toFixed(1)} h posts=${s.ids.length}`);
+await page.eval("window.scrollTo(0, 0); 1");
+await type("99");
+p = await period();
+check("period: 30 days is the most", p.value === "30" && p.stored === "30" && !p.more && p.less, JSON.stringify(p));
+await type("", "ArrowDown");
+p = await period();
+check("period: the down arrow takes a day off", p.value === "29" && p.stored === "29", JSON.stringify(p));
+await sleep(2500);
+// What an older copy of the script, still in an open tab, writes: no period in it.
+await page.eval(`localStorage.setItem("subfeed", JSON.stringify({ on: true, min: false, seen: {} })); 1`);
+await load();
+p = await period();
+check("period: survives what an older copy writes", p.value === "29" && p.shown, JSON.stringify(p));
+await setDays("a lot");
+await load();
+p = await period();
+check("period: a value that makes no sense is 3 days", p.value === "3", JSON.stringify(p));
+// Posts read 20 days ago are remembered: a longer period must not bring them back.
+const readLongAgo = (await dev("/__ids?upto=3")).slice(0, 3);
+await setStore(true, { ...Object.fromEntries(readLongAgo.map((id) => [id, Date.now() - 20 * 86400e3])), 1: Date.now() - 31 * 86400e3 });
+await load();
+for (let i = 0; i < 2; i++) {
+  await page.eval("window.scrollBy(0, 420); 1");
+  await sleep(1300);
+}
+await sleep(2600);
+s = await state();
+check("read posts are remembered 30 days", readLongAgo.every((id) => id in s.store.seen) && !("1" in s.store.seen), `kept=${readLongAgo.filter((id) => id in s.store.seen).length}/3 forgotten=${!("1" in s.store.seen)}`);
+
 // 4. The switch: click turns it off and reloads into plain X.
 await page.eval(`document.querySelector("subfeed-switch").shadowRoot.querySelector("button").click(); 1`);
 await sleep(1800);
@@ -160,10 +274,12 @@ check("switch: back on after click", s.store?.on === true && s.card?.checked ===
 // 5. Card screenshots in each X theme.
 for (const theme of SHOTS ? ["", "dim", "dark"] : []) {
   await page.goto(URL_ + (theme ? "?theme=" + theme : ""), 1500);
+  await setDays(7);
+  await page.goto(URL_ + (theme ? "?theme=" + theme : ""), 1500);
   await page.eval("window.scrollTo(0, 0); 1");
   await sleep(300);
   const b = JSON.parse(await page.eval(`JSON.stringify(document.querySelector('[data-testid="sidebarColumn"]').getBoundingClientRect())`));
-  await page.shot(path.join(root, "docs", `switches-${theme || "light"}.png`), { clip: { x: b.x - 16, y: 0, width: b.width + 32, height: 300, scale: 1 } });
+  await page.shot(path.join(root, "docs", `switches-${theme || "light"}.png`), { clip: { x: b.x - 16, y: 0, width: b.width + 32, height: 340, scale: 1 } });
 }
 
 // 6. Minimalist: the column keeps its search bar and the switches; X's blocks

@@ -96,18 +96,18 @@ def page(n):
         i += 1
     # an ad with an old post on every other page (none on the first, as on
     # X's Following): must stay, and must not end the feed
-    if n % 2 == 1:
+    if n % 2 == 1 and start < len(FEED):
         ad = item_content(start + 7)
         ad["promotedMetadata"] = {"advertiser_results": {}}
         ad["tweet_results"]["result"]["rest_id"] = snowflake(T0 - 40 * 86400000, n)
         entries.insert(3, {"entryId": f"promoted-tweet-{n}-abc", "sortIndex": "x", "content": {"entryType": "TimelineTimelineItem", "itemContent": ad}})
     # X's suggestions: "Who to follow" on even pages, a Premium prompt on the first
-    if n % 2 == 0:
+    if n % 2 == 0 and start < len(FEED):
         entries.insert(8, who_to_follow(f"who-to-follow-{n}"))
     if n == 0:
         entries.insert(2, {"entryId": "messageprompt-premium-plus-upsell-prompt", "sortIndex": "p", "content": {"entryType": "TimelineTimelineItem", "itemContent": {"itemType": "TimelineMessagePrompt", "content": {"headerText": "Get Premium"}}}})
     entries.append({"entryId": f"cursor-top-{n}", "sortIndex": "top", "content": {"entryType": "TimelineTimelineCursor", "value": "top", "cursorType": "Top"}})
-    if start + PAGE < len(FEED):
+    if start + PAGE < len(FEED) or ENDLESS:
         entries.append({"entryId": f"cursor-bottom-{n}", "sortIndex": "bottom", "content": {"entryType": "TimelineTimelineCursor", "value": f"p:{n + 1}", "cursorType": "Bottom"}})
     return {"data": {"home": {"home_timeline_urt": {"instructions": [{"type": "TimelineAddEntries", "entries": entries}], "metadata": {}}}}}
 
@@ -154,6 +154,8 @@ def other(op):
 
 LOG = []
 RANKED = []
+ENDLESS = False  # /__endless?on=1: past its oldest post, X serves cursors for ever
+SLOW = 0.15  # seconds per timeline page; /__slow?s=2 makes the stand-in crawl
 
 
 class H(http.server.SimpleHTTPRequestHandler):
@@ -171,7 +173,7 @@ class H(http.server.SimpleHTTPRequestHandler):
         n = int(cursor.split(":")[1]) if cursor.startswith("p:") else 0
         LOG.append(n)
         RANKED.append(v.get("enableRanking"))
-        time.sleep(0.15)
+        time.sleep(SLOW)
         self.json(page(n))
 
     def json(self, obj, status=200):
@@ -202,6 +204,13 @@ class H(http.server.SimpleHTTPRequestHandler):
             return self.json(RANKED)
         if u.path == "/__ids":  # the ids of items 0..upto-1, as the extension stores them
             return self.json([read_id(i) for i in range(min(int(q.get("upto", ["0"])[0]), len(FEED)))])
+        global ENDLESS, SLOW
+        if u.path == "/__endless":
+            ENDLESS = q.get("on") == ["1"]
+            return self.json(ENDLESS)
+        if u.path == "/__slow":
+            SLOW = float(q.get("s", ["0.15"])[0])
+            return self.json(SLOW)
         if u.path == "/__reset":
             LOG.clear()
             RANKED.clear()

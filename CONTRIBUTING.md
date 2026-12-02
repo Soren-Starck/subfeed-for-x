@@ -41,7 +41,7 @@ To try a change on the real X, load the `extension` folder unpacked (see the REA
 node test/run.mjs
 ```
 
-It starts the stand-in on a free port and a headless browser with a throwaway profile, runs 47 end-to-end checks and prints `ALL PASS` (or what failed). It takes about a minute. `HEADED=1` shows the browser, `CHROME=/path/to/chrome` picks the browser, and `SHOTS=1` also refreshes the screenshots in `docs/`.
+It starts the stand-in on a free port and a headless browser with a throwaway profile, runs the end-to-end checks and prints `ALL PASS` (or what failed). It takes about four minutes. `HEADED=1` shows the browser, `CHROME=/path/to/chrome` picks the browser, and `SHOTS=1` also refreshes the screenshots in `docs/`.
 
 The same run happens on every pull request.
 
@@ -60,7 +60,7 @@ When you fix one of these, update `dev/x-mock.html` (or `dev/serve.py`) to match
 
 ## What we're keeping
 
-- **Two switches, nothing else.** No popup, no options page, no counters to manage. A change that adds interface needs an issue first, where we can agree it's worth it.
+- **Two switches and a period, nothing else.** No popup, no options page, no counters to manage. A change that adds interface needs an issue first, where we can agree it's worth it.
 - **Nothing flashes.** Posts are removed before X draws them, and Minimalist hides blocks before they're painted. If a change makes something appear and then disappear, it's a bug.
 - **Nothing leaves the browser.** No analytics, no remote requests of the extension's own, no new permissions.
 - **Plain JavaScript.** No framework, no bundler, no dependencies.
