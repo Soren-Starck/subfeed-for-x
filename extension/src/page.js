@@ -20,12 +20,15 @@
    so a reload paints only what is left: nothing flashes, collapses or jumps,
    and X never pages back through days of hidden posts. When a page has
    (almost) nothing unread left, older pages are fetched with X's own request
-   and merged in before X sees it. X's client loads timelines with
+   and merged in before X sees it.
+
+   "Read": under the period, a ring for each of its days closes as you read
+   the posts Following had for that day. X's client loads timelines with
    XMLHttpRequest and reads responseText, which is what this wraps; that is
    why it runs in the page's world, at document_start. */
 (() => {
   "use strict";
-  const VERSION = "0.9.0";
+  const VERSION = "0.10.0";
   const HOUR = 3600e3;
   const DAY = 24 * HOUR;
   const DAYS = 3; // the period, until you choose another
@@ -61,9 +64,16 @@
     for (const [id, t] of Object.entries(disk.seen)) if (!(id in S.seen)) S.seen[id] = t;
     const min = Date.now() - FORGET;
     for (const [id, t] of Object.entries(S.seen)) if (typeof t !== "number" || t < min) delete S.seen[id];
+    const text = JSON.stringify(S);
     try {
-      localStorage.setItem(KEY, JSON.stringify(S));
-    } catch {}
+      localStorage.setItem(KEY, text);
+    } catch {
+      // Storage is full: the counts per day give way to the posts you read.
+      try {
+        localStorage.removeItem(KEY + ".feed");
+        localStorage.setItem(KEY, text);
+      } catch {}
+    }
   }
   function readDays() {
     let n = NaN;
@@ -83,6 +93,7 @@
     Object.assign(S.seen, disk.seen);
     minimal();
     if (!running) return;
+    chartDirty = true;
     paint();
     homeTabs();
   }
@@ -259,10 +270,148 @@
     return cut;
   }
 
+  // ---------- how much of each day you have read. Following runs newest
+  // first, so the pages X serves there say what a day held: each post is noted
+  // with the time it reached the timeline, and so is the stretch of time each
+  // page spans. A page goes on from the one whose cursor asked for it, so the
+  // stretches join up. A day's share is the posts you read out of those X
+  // served for it, times how much of the day X has served: a day with an
+  // evening X never loaded can't reach 100%.
+  const FEED_KEY = KEY + ".feed";
+  const MAX_POSTS = 40000; // a month of a busy Following
+  function readFeed() {
+    try {
+      const f = JSON.parse(localStorage.getItem(FEED_KEY));
+      if (f?.posts && typeof f.posts === "object" && Array.isArray(f.cover)) return f;
+    } catch {}
+    return { posts: {}, cover: [] };
+  }
+  const F = readFeed(); // posts: id -> when it reached the timeline (s); cover: [from, to] (ms)
+  const marks = new Map(); // a cursor X gave -> where its page ends, and if it asks for newer posts
+  let feedTimer = 0;
+  let chartDirty = true;
+
+  // Stretches of time, sorted and joined where they touch.
+  function join(list) {
+    const out = [];
+    for (const [lo, hi] of list.filter((c) => c[1] >= c[0]).sort((a, b) => a[0] - b[0])) {
+      const last = out[out.length - 1];
+      if (last && lo <= last[1]) last[1] = Math.max(last[1], hi);
+      else out.push([lo, hi]);
+    }
+    return out;
+  }
+
+  // One page of Following, as X sent it (before anything is filtered out).
+  function tally(json, req, cursor) {
+    const sent = req.sent || Date.now();
+    const times = [];
+    for (const ins of instructionsOf(json) || []) {
+      if (ins.type !== "TimelineAddEntries" || !Array.isArray(ins.entries)) continue;
+      for (const entry of ins.entries) {
+        const posts = postsOf(entry);
+        if (!posts) continue;
+        const at = Math.max(...posts.map((p) => p.at));
+        if (!at) continue;
+        times.push(at);
+        // A conversation counts on the day it came in, as a whole.
+        for (const p of posts) if (!(p.id in F.posts)) F.posts[p.id] = Math.round(at / 1000);
+      }
+    }
+    const lo = times.length ? Math.min(...times) : null;
+    const from = cursor ? marks.get(cursor) : null;
+    let stretch = null;
+    if (!cursor) stretch = [lo ?? sent, sent]; // the top: everything up to now
+    // X asking for what's newer: a full answer may stop short of the last top.
+    else if (from?.top) stretch = [times.length >= (req.count || 20) ? lo : from.t, sent];
+    else if (from) stretch = [lo ?? from.t, from.t]; // older, right below the page before
+    else if (lo) stretch = [lo, Math.max(...times)]; // a cursor this tab didn't see given
+    if (!stretch) return;
+    F.cover = join([...F.cover, stretch]);
+    const bottom = cursorOf(json, "Bottom");
+    const top = cursorOf(json, "Top");
+    if (bottom) marks.set(bottom, { top: false, t: stretch[0] });
+    if (top && (!cursor || from?.top)) marks.set(top, { top: true, t: sent });
+    chartDirty = true;
+    clearTimeout(feedTimer);
+    feedTimer = setTimeout(saveFeed, 1500);
+  }
+
+  // What other X tabs noted goes in too; posts and stretches older than the
+  // longest period go.
+  function saveFeed() {
+    clearTimeout(feedTimer);
+    feedTimer = 0;
+    const disk = readFeed();
+    for (const [id, t] of Object.entries(disk.posts)) if (!(id in F.posts)) F.posts[id] = t;
+    F.cover = join([...F.cover, ...disk.cover]);
+    // If storage is full, fewer posts: Never twice's read posts come first.
+    for (const cap of [MAX_POSTS, MAX_POSTS / 4, 0]) {
+      prune(cap);
+      try {
+        return localStorage.setItem(FEED_KEY, JSON.stringify(F));
+      } catch {}
+    }
+  }
+  function prune(cap) {
+    let min = Date.now() - FORGET;
+    for (const [id, t] of Object.entries(F.posts)) if (!(t * 1000 >= min)) delete F.posts[id];
+    const ids = Object.keys(F.posts);
+    if (ids.length > cap) {
+      ids.sort((a, b) => F.posts[a] - F.posts[b]);
+      for (const id of ids.slice(0, ids.length - cap)) delete F.posts[id];
+      min = cap ? F.posts[ids[ids.length - cap]] * 1000 : Date.now();
+    }
+    F.cover = F.cover.filter((c) => c[1] > min).map(([lo, hi]) => [Math.max(lo, min), hi]);
+  }
+  addEventListener("storage", (e) => {
+    if (e.key !== FEED_KEY) return;
+    const disk = readFeed();
+    for (const [id, t] of Object.entries(disk.posts)) if (!(id in F.posts)) F.posts[id] = t;
+    F.cover = join([...F.cover, ...disk.cover]);
+    chartDirty = true;
+  });
+  addEventListener("pagehide", () => feedTimer && saveFeed());
+
+  // The period's days, oldest first, ending today: for each, the share of its
+  // posts you have read (0 to 1), or null while X has served none of it here.
+  function perDay() {
+    const now = new Date();
+    const at = (i) => new Date(now.getFullYear(), now.getMonth(), now.getDate() - i).getTime();
+    const list = [];
+    for (let i = days - 1; i >= 0; i--) list.push({ start: at(i), end: at(i - 1), served: 0, read: 0, value: null });
+    const first = list[0].start;
+    for (const id in F.posts) {
+      const t = F.posts[id] * 1000;
+      if (t < first) continue;
+      let k = list.length - 1;
+      while (k && t < list[k].start) k--;
+      list[k].served++;
+      if (id in S.seen) list[k].read++;
+    }
+    // Today counts up to X's last answer; a past day, to its midnight.
+    const newest = F.cover.reduce((m, c) => Math.max(m, c[1]), 0);
+    for (const d of list) {
+      const stop = d.end <= now ? d.end : newest;
+      if (stop <= d.start) continue;
+      let got = 0;
+      for (const [lo, hi] of F.cover) got += Math.max(0, Math.min(hi, stop) - Math.max(lo, d.start));
+      if (got > 0) d.value = Math.min(1, got / (stop - d.start)) * (d.served ? d.read / d.served : 1);
+    }
+    return list;
+  }
+  // Rounded down: 100% only when every post of the day is read.
+  const percent = (v) => (v >= 1 ? 100 : Math.floor(v * 100));
+
   // Drops read and old posts from one timeline response, in place.
-  function filter(json, req) {
+  function filter(json, req, cursor = req.cursor) {
     const instructions = instructionsOf(json);
     if (!instructions) return null;
+    if (req.op === "HomeLatestTimeline" && !req.ranked) {
+      try {
+        tally(json, req, cursor);
+      } catch {} // the counts never get in the way of the filter
+    }
     const r = { read: 0, old: 0, kept: 0, end: false, cut: 0 };
     if (S.min) {
       r.cut = tidy(json);
@@ -446,7 +595,7 @@
         const cursor = cursorOf(json, "Bottom");
         if (!cursor) break;
         const res = await more(req, cursor);
-        const p = res.json && filter(res.json, req);
+        const p = res.json && filter(res.json, req, cursor);
         if (!p) {
           total.fail = res.status;
           break;
@@ -536,6 +685,7 @@
         } catch {}
       }
       req.body = body;
+      req.sent = Date.now();
       if (typeof body === "string" && /"enableRanking":\s*true/.test(body)) req.ranked = true;
       try {
         const v = typeof body === "string" && body ? JSON.parse(body).variables : JSON.parse(new URL(req.url, location.href).searchParams.get("variables") || "{}");
@@ -666,6 +816,7 @@
     unwatch(el);
     if (!id || id in S.seen) return;
     S.seen[id] = Date.now();
+    chartDirty = true;
     clearTimeout(saveTimer);
     saveTimer = setTimeout(save, 2000);
   }
@@ -717,6 +868,23 @@
     }
     .step input:hover { background: var(--press); }
     .step input:focus { outline: 2px solid var(--accent); outline-offset: -2px; background: none; }
+    .row.seen:not([hidden]) { display: grid; gap: 12px; align-items: stretch; }
+    .head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+    .readout { color: var(--muted); font-size: 13px; line-height: 16px; white-space: nowrap; }
+    .readout b { color: var(--fg); font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; margin-left: 6px; }
+    .rings { display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px 0; justify-items: center; }
+    .day { position: relative; width: 36px; height: 36px; display: grid; place-items: center; }
+    .day svg { position: absolute; inset: 0; transform: rotate(-90deg); }
+    .day circle { fill: none; stroke-width: 3.5; transition: stroke-dasharray 0.4s var(--ease), opacity 0.3s; }
+    .rail { stroke: var(--line); }
+    .arc { stroke: var(--accent); stroke-linecap: round; }
+    .disc { fill: var(--accent) !important; stroke: none; opacity: 0; }
+    .full .disc { opacity: 1; }
+    .full .rail, .full .arc, .empty .arc { opacity: 0; }
+    .name { position: relative; color: var(--muted); font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; transition: color 0.2s; }
+    .today .name, .day:hover .name { color: var(--fg); }
+    .full .name { color: #fff !important; }
+    @media (prefers-reduced-motion: reduce) { .day circle, .name { transition: none; } }
     [aria-checked="true"] .knob { background: var(--accent); }
     [aria-checked="true"] .knob::after { transform: translateX(16px); }
   `;
@@ -736,11 +904,19 @@
     const icon = (d) => `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="${d}"/></svg>`;
     const period = `<div class="row" role="group" aria-label="Period" hidden><span class="text"><span class="title">Period</span><span class="sub"></span></span>
       <span class="step"><button aria-label="One day less">${icon("M3 8h10")}</button><input inputmode="numeric" maxlength="2" autocomplete="off" aria-label="Days"><button aria-label="One day more">${icon("M3 8h10M8 3v10")}</button></span></div>`;
-    root.innerHTML = `<div class="card">${row("Never twice")}${period}${row("Minimalist")}</div>`;
+    const seen = `<div class="row seen" hidden><div class="head"><span class="title">Read</span><span class="readout"></span></div><div class="rings" role="img"></div></div>`;
+    root.innerHTML = `<div class="card">${row("Never twice")}${period}${seen}${row("Minimalist")}</div>`;
     const [never, min] = [...root.querySelectorAll("[role=switch]")].map((button) => ({ button, sub: button.querySelector(".sub") }));
     const group = root.querySelector("[role=group]");
     const [less, more] = group.querySelectorAll("button");
     ui = { never, min, period: { row: group, sub: group.querySelector(".sub"), less, more, input: group.querySelector("input") } };
+    const chartRow = root.querySelector(".seen");
+    ui.seen = { row: chartRow, plot: chartRow.querySelector(".rings"), readout: chartRow.querySelector(".readout") };
+    ui.seen.plot.addEventListener("pointerover", (e) => {
+      const day = e.target.closest?.(".day");
+      if (day) showDay(Number(day.dataset.i));
+    });
+    ui.seen.plot.addEventListener("pointerleave", () => showDay(-1));
     never.button.addEventListener("click", toggle);
     min.button.addEventListener("click", toggleMin);
     less.addEventListener("click", () => setDays(days - 1));
@@ -825,12 +1001,68 @@
     ui.never.sub.textContent = subtitle();
     const { row, sub, less, more, input } = ui.period;
     row.hidden = !S.on; // it is Never twice's
+    ui.seen.row.hidden = !S.on;
+    chartDirty = true;
     sub.textContent = `Posts from the last ${days === 1 ? "day" : inDays(days)}`;
     less.disabled = days <= 1;
     more.disabled = days >= MAX_DAYS;
     if (host.shadowRoot.activeElement !== input) showDays();
     ui.min.button.setAttribute("aria-checked", String(S.min));
     ui.min.sub.textContent = S.min ? "Hides ads, suggestions, trends, menu extras" : "Off";
+  }
+
+  // ---------- the chart: a ring per day of the period, closing as you read
+  // that day's posts, and a full dot once all of them are read. Seven to a
+  // row and today last, so past a week each column is a day of the week.
+  let chartKey = "";
+  let chartAt = 0;
+  let shownDays = [];
+  let hovered = -1;
+  const date = (d, opts) => new Date(d.start).toLocaleDateString("en-US", opts);
+  function dayName(i) {
+    const back = shownDays.length - 1 - i;
+    const d = shownDays[i];
+    if (back === 0) return "Today";
+    if (back === 1) return "Yesterday";
+    return back < 7 ? date(d, { weekday: "long" }) : date(d, { weekday: "short", day: "numeric", month: "short" });
+  }
+  const valueText = (d) => (d.value === null ? "" : `${percent(d.value)}%`);
+  function drawChart() {
+    if (!ui || !S.on) return;
+    chartDirty = false;
+    chartAt = Date.now();
+    shownDays = perDay();
+    const n = shownDays.length;
+    const { plot } = ui.seen;
+    const key = shownDays.map((d) => d.start).join();
+    if (key !== chartKey) {
+      chartKey = key;
+      // Up to a week, the day's initial; past that, rows of a calendar.
+      const label = (d) => (n > 7 ? date(d, { day: "numeric" }) : date(d, { weekday: "narrow" }));
+      plot.innerHTML =
+        (n > 7 ? "<span></span>".repeat((7 - (n % 7)) % 7) : "") +
+        shownDays
+          .map((d, i) => `<span class="day${i === n - 1 ? " today" : ""}" data-i="${i}"><svg viewBox="0 0 36 36"><circle class="disc" cx="18" cy="18" r="17"/><circle class="rail" cx="18" cy="18" r="15.25"/><circle class="arc" cx="18" cy="18" r="15.25" pathLength="100"/></svg><span class="name">${label(d)}</span></span>`)
+          .join("");
+    }
+    for (const el of plot.querySelectorAll(".day")) {
+      const d = shownDays[Number(el.dataset.i)];
+      const v = d.value === null ? 0 : percent(d.value);
+      el.querySelector(".arc").setAttribute("stroke-dasharray", `${v} 100`);
+      el.classList.toggle("full", v === 100);
+      el.classList.toggle("empty", v === 0);
+    }
+    plot.setAttribute("aria-label", shownDays.map((d, i) => `${dayName(i)}: ${d.value === null ? "not loaded" : valueText(d)}`).join(", "));
+    showDay(hovered);
+  }
+  // The day under the pointer, else today.
+  function showDay(i) {
+    hovered = i;
+    const n = shownDays.length;
+    if (!n) return;
+    const k = i >= 0 && i < n ? i : n - 1;
+    const v = valueText(shownDays[k]);
+    ui.seen.readout.innerHTML = dayName(k) + (v ? `<b>${v}</b>` : "");
   }
 
   // Right under X's search bar, above its first sidebar block. X re-renders
@@ -1042,6 +1274,7 @@
       homeTabs();
       caughtUp();
       record();
+      if (S.on && ui && (chartDirty ? Date.now() - chartAt > 1000 : Date.now() - chartAt > 60e3)) drawChart();
     });
   }
   setInterval(tick, 500);

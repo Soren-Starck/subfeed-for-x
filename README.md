@@ -1,13 +1,13 @@
 # SubFeed for X
 
-A browser extension that adds two switches and a period to X (Twitter) on the web.
+A browser extension that adds two switches and a period to X (Twitter) on the web, and shows how much of each day you have read.
 
 - **Never twice** hides the posts you have already read, and anything older than the period you choose (3 days at first), from your Home timeline.
 - **Minimalist** hides the news, trends, "who to follow" and the footer in the right column, every left-menu item except Home, Notifications, Profile and Post, and Home's tab bar, so Home always shows Following, newest first. It also takes ads and suggested posts and people out of every timeline, and Grok and Premium prompts out of the page.
 
 ![X with Minimalist on: three menu items, the Post button, the Following timeline with no tab bar, and the switches and period under the search bar](docs/minimalist.png)
 
-The switches and the period sit at the top of X's right column, under the search bar. That's all the interface there is: no popup, no settings page, no account.
+The switches, the period and a ring for each day sit at the top of X's right column, under the search bar. That's all the interface there is: no popup, no settings page, no account.
 
 <p>
   <img src="docs/switches-light.png" width="380" alt="The switches and the period in X's light theme">
@@ -49,6 +49,12 @@ Firefox and Safari are not supported yet. If you want to port it, see [CONTRIBUT
 
 **Period** shows under Never twice while it is on: how far back Home goes, from 1 to 30 days. Away from X for a week? Set it to 7, with − and + or by typing the number, and Home reloads with every unread post of the week. It stays at what you chose, in this browser. X itself may stop serving Following before a long period is over, when the people you follow post a lot.
 
+**Read** shows under the period while Never twice is on: a ring for each day of the period, today last. A ring closes as you read that day's posts, and turns into a full dot once you have read every post Following had for that day. Today's share is next to the title. Point at another day to see its own.
+
+- A day counts the posts X loaded on Following for it, in this browser, before Never twice hides anything. A post read on another device or in another tab counts too.
+- A stretch X has not loaded yet keeps a day under 100%, even if you read everything around it. That happens when you stop scrolling before the posts you read last time. A day X has not loaded at all has an empty ring and no number.
+- Past a week, the rings are rows of a calendar: each column is a day of the week, with the date in each ring.
+
 **Minimalist** applies at once, with no reload. With it on:
 
 - Home has no tab bar (For you, Following, pinned lists, +) and always shows Following. If X had For you or a list open, Minimalist switches to Following before X draws a post, and X remembers that choice.
@@ -82,6 +88,7 @@ The call takes `{"since": <cursor>, "seen": {"<post id>": <ms epoch>, ...}}` and
 - What it remembers stays in your browser, in x.com's local storage:
   - `subfeed`: the two switches, and the ids of posts you read in the last 30 days (older ones are forgotten);
   - `subfeed.days`: the period, once you have changed it;
+  - `subfeed.feed`: for the rings, the ids of the posts Following showed in the last 30 days, with when each one came in, and which stretches of time X has loaded. If x.com's storage fills up, this goes before the posts you read;
   - `subfeed.sync`: with Sync on, where this browser is in the server's list, and how many posts the last call sent and got;
   - `subfeed.log` and `subfeed.layout`: a short log of the last timeline responses and of what the switches hid, for bug reports. It holds counts and entry types, never what a post says or who wrote it.
 
@@ -91,7 +98,7 @@ To start over, remove those keys in DevTools (Application, Local storage, `https
 
 X's web app loads timelines with `XMLHttpRequest` and reads `responseText`. The extension runs in the page itself at `document_start` and wraps those reads for the `HomeTimeline` and `HomeLatestTimeline` GraphQL calls, removing read and old posts before X's code sees them. With Minimalist on, it also reads X's other GraphQL timelines and drops the entries X marks as ads or suggestions (`promoted-…`, `who-to-follow-…`, `tweetdetailrelatedtweets-…` and the like); a response with none of them is passed on untouched. Minimalist's look is one stylesheet, keyed to X's `data-testid` attributes and links, that the extension adds to the page before X draws it, plus one click on Home's Following tab when another tab is open.
 
-All of it is in [`extension/src/page.js`](extension/src/page.js), about 1,050 commented lines with no dependencies and no build step. The optional sync is [`extension/src/sync.js`](extension/src/sync.js), which talks to the server through [`extension/src/background.js`](extension/src/background.js).
+All of it is in [`extension/src/page.js`](extension/src/page.js), about 1,300 commented lines with no dependencies and no build step. The optional sync is [`extension/src/sync.js`](extension/src/sync.js), which talks to the server through [`extension/src/background.js`](extension/src/background.js).
 
 X changes its web app often. If it changes how timelines load, the switch's subtitle says "Not filtering: X changed how it loads posts". Please [open an issue](https://github.com/Soren-Starck/subfeed-for-x/issues/new/choose) when you see that, or when Minimalist misses something.
 
