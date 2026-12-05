@@ -261,6 +261,98 @@ await sleep(2600);
 s = await state();
 check("read posts are remembered 30 days", readLongAgo.every((id) => id in s.store.seen) && !("1" in s.store.seen), `kept=${readLongAgo.filter((id) => id in s.store.seen).length}/3 forgotten=${!("1" in s.store.seen)}`);
 
+// 3f. Read, per day: a ring for each day of the period, today last, closing as
+// that day's posts are read. A day is the posts X's Following served for it.
+const rings = () =>
+  page.eval(`JSON.stringify((() => {
+    const row = document.querySelector("subfeed-switch").shadowRoot.querySelector(".seen");
+    const days = [...row.querySelectorAll(".day")];
+    return { shown: row.getBoundingClientRect().height > 0, days: days.length, cells: row.querySelector(".rings").children.length,
+      label: row.querySelector(".rings").getAttribute("aria-label"), readout: row.querySelector(".readout").textContent,
+      full: days.map((d) => d.classList.contains("full")), names: days.map((d) => d.textContent),
+      feed: JSON.parse(localStorage.getItem("subfeed.feed") || "null"), seen: JSON.parse(localStorage.getItem("subfeed") || "{}").seen || {} };
+  })())`).then(JSON.parse);
+const byDay = (label) => Object.fromEntries((label || "").split(", ").map((x) => x.split(": ")));
+const midnight = (back) => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), d.getDate() - back).getTime(); };
+const nameOf = (back) => (back === 0 ? "Today" : back === 1 ? "Yesterday" : new Date(midnight(back)).toLocaleDateString("en-US", { weekday: "long" }));
+const snow = (ms, seq) => String(((BigInt(ms) - 1288834974657n) << 22n) | BigInt(seq));
+{
+  // The stand-in's posts: one every 13 minutes from its start, a conversation
+  // (two posts, counted when its newer one came in) at every 20th from the 5th.
+  const ids = await dev("/__ids?upto=452");
+  const t0 = Number(BigInt(ids[0]) >> 22n) + 1288834974657;
+  const when = ids.map((_, i) => t0 - (i % 20 === 6 ? i - 1 : i) * 13 * 60e3);
+  await page.goto(URL_, 300);
+  await setStore(true, Object.fromEntries(ids.slice(0, 120).map((id) => [id, Date.now()])));
+  // A post noted 31 days ago is forgotten with the next save.
+  await page.eval(`localStorage.setItem("subfeed.feed", ${JSON.stringify(JSON.stringify({ posts: { 1: Math.round((Date.now() - 31 * 86400e3) / 1000) }, cover: [[Date.now() - 31 * 86400e3, Date.now() - 30.5 * 86400e3]] }))}); 1`);
+  await load(2500);
+  await scrollToEnd();
+  await sleep(2800);
+  let r = await rings();
+  const want = {};
+  for (let back = 2; back >= 0; back--) {
+    const [from, to] = [midnight(back), midnight(back - 1)];
+    const day = ids.filter((_, i) => when[i] >= from && when[i] < to);
+    const read = day.filter((id) => id in r.seen).length;
+    want[nameOf(back)] = `${read === day.length ? 100 : Math.floor((100 * read) / day.length)}%`;
+  }
+  const got = byDay(r.label);
+  check("read per day: a ring for each of the 3 days, today last", r.shown && r.days === 3 && r.cells === 3 && Object.keys(got).join() === Object.keys(want).join(), r.label);
+  check("read per day: each day is the share of its posts read, every page X served counted once", JSON.stringify(got) === JSON.stringify(want), `got ${JSON.stringify(got)} want ${JSON.stringify(want)}`);
+  check("read per day: today's share shows next to the title", r.readout === `Today${want.Today}`, r.readout);
+  check("read per day: noted posts kept in subfeed.feed, nothing past 30 days", Object.keys(r.feed?.posts || {}).length >= 300 && !("1" in r.feed.posts) && r.feed.cover.every((c) => c[0] > Date.now() - 30.1 * 86400e3), `posts=${Object.keys(r.feed?.posts || {}).length} cover=${r.feed?.cover?.length}`);
+
+  // A day X served only part of can't show 100%, even with every post read;
+  // a day X served nothing of shows no number. Seeded, on a page with no timeline.
+  const y = [midnight(1), midnight(0)];
+  const posts = {};
+  const seen = {};
+  for (let k = 0; k < 10; k++) {
+    const id = snow(y[0] + (k + 1) * 3600e3, k);
+    posts[id] = Math.round((y[0] + (k + 1) * 3600e3) / 1000);
+    seen[id] = Date.now();
+  }
+  const seed = (cover) => page.eval(`localStorage.setItem("subfeed", ${JSON.stringify(JSON.stringify({ on: true, min: false, seen }))}); localStorage.setItem("subfeed.days", "3"); localStorage.setItem("subfeed.feed", ${JSON.stringify(JSON.stringify({ posts, cover }))}); 1`);
+  await seed([[y[0], y[0] + 20 * 3600e3]]);
+  await page.goto(BASE + "/explore", 2000);
+  r = await rings();
+  const part = `${Math.floor((100 * 20 * 3600e3) / (y[1] - y[0]))}%`;
+  check("read per day: everything read, but 4 hours never loaded: not 100%", byDay(r.label).Yesterday === part && !r.full[1], r.label);
+  check("read per day: days X served nothing of show no number", byDay(r.label).Today === "not loaded" && r.readout === "Today" && byDay(r.label)[nameOf(2)] === "not loaded", `${r.label} | ${r.readout}`);
+  await seed([[y[0], y[1]]]);
+  await page.goto(BASE + "/explore", 2000);
+  r = await rings();
+  check("read per day: the whole day loaded and read: 100%, a full dot", byDay(r.label).Yesterday === "100%" && r.full[1] && !r.full[0], r.label);
+  const hover = await page.eval(`(() => {
+    const plot = document.querySelector("subfeed-switch").shadowRoot.querySelector(".rings");
+    const ring = plot.querySelectorAll(".day")[1];
+    ring.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+    const on = plot.parentElement.querySelector(".readout").textContent;
+    plot.dispatchEvent(new PointerEvent("pointerleave"));
+    return on + "|" + plot.parentElement.querySelector(".readout").textContent;
+  })()`);
+  check("read per day: pointing at a day shows its share, then today again", hover === "Yesterday100%|Today", hover);
+
+  // The period sets how many days; past a week they are rows of a calendar,
+  // each column a day of the week. Never twice off: no rings.
+  await page.eval(`window.__noReload = 1; 1`);
+  await step(1, 7);
+  await sleep(1300);
+  r = await rings();
+  check("read per day: 10 days, 10 rings, the first row padded so today ends the last", r.days === 10 && r.cells === 14 && r.names.at(-1) === String(new Date().getDate()), `days=${r.days} cells=${r.cells} last=${r.names.at(-1)}`);
+  await step(0, 3);
+  await sleep(1300);
+  r = await rings();
+  check("read per day: a week, one row of initials", r.days === 7 && r.cells === 7 && r.names.every((n) => /^[A-Z]$/.test(n)), r.names.join());
+  await setStore(false);
+  await load();
+  r = await rings();
+  check("read per day: not shown while Never twice is off", !r.shown, JSON.stringify(r.shown));
+  await setStore(true);
+  await load();
+}
+
 // 4. The switch: click turns it off and reloads into plain X.
 await page.eval(`document.querySelector("subfeed-switch").shadowRoot.querySelector("button").click(); 1`);
 await sleep(1800);
@@ -271,15 +363,36 @@ await sleep(1800);
 s = await state();
 check("switch: back on after click", s.store?.on === true && s.card?.checked === "true", `on=${s.store?.on} sub=${s.card?.sub}`);
 
-// 5. Card screenshots in each X theme.
+// 5. Card screenshots in each X theme, with a made-up week of reading (the
+// stand-in's own posts only go back four days), on a page with no timeline.
+const sampleWeek = () =>
+  page.eval(`(() => {
+    const posts = {}, seen = {}, now = new Date();
+    [1, 1, 0.88, 1, 0.94, 0.71, 0.34].forEach((v, i) => {
+      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6 + i).getTime();
+      const end = Math.min(start + 864e5, Date.now() - 60e3);
+      for (let k = 0; k < 100; k++) {
+        const t = Math.round(start + ((end - start) * (k + 0.5)) / 100);
+        const id = String(((BigInt(t) - 1288834974657n) << 22n) | BigInt(i * 100 + k));
+        posts[id] = Math.round(t / 1000);
+        if (k < v * 100) seen[id] = Date.now();
+      }
+    });
+    localStorage.clear();
+    localStorage.setItem("subfeed", JSON.stringify({ on: true, min: false, seen }));
+    localStorage.setItem("subfeed.days", "7");
+    localStorage.setItem("subfeed.feed", JSON.stringify({ posts, cover: [[new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6).getTime() - 36e5, Date.now()]] }));
+    return 1;
+  })()`);
 for (const theme of SHOTS ? ["", "dim", "dark"] : []) {
-  await page.goto(URL_ + (theme ? "?theme=" + theme : ""), 1500);
-  await setDays(7);
-  await page.goto(URL_ + (theme ? "?theme=" + theme : ""), 1500);
+  await page.goto(BASE + "/explore", 300);
+  await sampleWeek();
+  await page.goto(BASE + "/explore" + (theme ? "?theme=" + theme : ""), 2500);
   await page.eval("window.scrollTo(0, 0); 1");
   await sleep(300);
   const b = JSON.parse(await page.eval(`JSON.stringify(document.querySelector('[data-testid="sidebarColumn"]').getBoundingClientRect())`));
-  await page.shot(path.join(root, "docs", `switches-${theme || "light"}.png`), { clip: { x: b.x - 16, y: 0, width: b.width + 32, height: 340, scale: 1 } });
+  const card = JSON.parse(await page.eval(`JSON.stringify(document.querySelector("subfeed-switch").getBoundingClientRect())`));
+  await page.shot(path.join(root, "docs", `switches-${theme || "light"}.png`), { clip: { x: b.x - 16, y: 0, width: b.width + 32, height: Math.ceil(card.bottom) + 16, scale: 1 } });
 }
 
 // 6. Minimalist: the column keeps its search bar and the switches; X's blocks

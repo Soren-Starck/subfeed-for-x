@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "SubFeed for X",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Never twice: X's home timeline without the posts you've already read or anything older than the period you choose. Minimalist: X without ads, news, trends, suggestions or menu extras, on Following.",
   "homepage_url": "https://github.com/Soren-Starck/subfeed-for-x",
   "minimum_chrome_version": "111",

@@ -7,7 +7,8 @@ Thanks for helping. Most changes here are small: X renamed something, and a sele
 ```
 extension/          the extension itself: load this folder unpacked
   manifest.json
-  src/page.js       everything that matters: the filter, Minimalist, the switches
+  src/page.js       everything that matters: the filter, Minimalist, the switches,
+                    the rings
   src/background.js reloads the extension when the files on disk change version
   src/update.js     asks background.js to check, on every X page load
 dev/
@@ -60,7 +61,7 @@ When you fix one of these, update `dev/x-mock.html` (or `dev/serve.py`) to match
 
 ## What we're keeping
 
-- **Two switches and a period, nothing else.** No popup, no options page, no counters to manage. A change that adds interface needs an issue first, where we can agree it's worth it.
+- **Two switches, a period and the rings, nothing else.** No popup, no options page, no counters to manage. A change that adds interface needs an issue first, where we can agree it's worth it.
 - **Nothing flashes.** Posts are removed before X draws them, and Minimalist hides blocks before they're painted. If a change makes something appear and then disappear, it's a bug.
 - **Nothing leaves the browser.** No analytics, no remote requests of the extension's own, no new permissions.
 - **Plain JavaScript.** No framework, no bundler, no dependencies.
