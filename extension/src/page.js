@@ -306,6 +306,7 @@
   function tally(json, req, cursor) {
     const sent = req.sent || Date.now();
     const times = [];
+    let count = 0;
     for (const ins of instructionsOf(json) || []) {
       if (ins.type !== "TimelineAddEntries" || !Array.isArray(ins.entries)) continue;
       for (const entry of ins.entries) {
@@ -314,6 +315,7 @@
         const at = Math.max(...posts.map((p) => p.at));
         if (!at) continue;
         times.push(at);
+        count += posts.length;
         // A conversation counts on the day it came in, as a whole.
         for (const p of posts) if (!(p.id in F.posts)) F.posts[p.id] = Math.round(at / 1000);
       }
@@ -322,8 +324,9 @@
     const from = cursor ? marks.get(cursor) : null;
     let stretch = null;
     if (!cursor) stretch = [lo ?? sent, sent]; // the top: everything up to now
-    // X asking for what's newer: a full answer may stop short of the last top.
-    else if (from?.top) stretch = [times.length >= (req.count || 20) ? lo : from.t, sent];
+    // X asking for what's newer: a full answer (as many posts as X asked for,
+    // conversations counted post by post) may stop short of the last top.
+    else if (from?.top) stretch = [count >= (req.count || 20) ? lo : from.t, sent];
     else if (from) stretch = [lo ?? from.t, from.t]; // older, right below the page before
     else if (lo) stretch = [lo, Math.max(...times)]; // a cursor this tab didn't see given
     if (!stretch) return;
