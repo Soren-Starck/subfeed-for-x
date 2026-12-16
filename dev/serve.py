@@ -1,6 +1,8 @@
 # Dev server for the X stand-in: /home is dev/x-mock.html, /src/* the extension,
 # and /i/api/graphql/<id>/HomeLatestTimeline answers like X's GraphQL, with a
-# made-up feed whose posts span the last ~98 hours.
+# made-up feed whose posts span the last ~98 hours. /home?xweb=1 is dev/x-web-mock.html,
+# X's newer client, and /graphql/<id>/HomeLatestTimelineQuery the same feed in
+# that client's names (entry_id, cursor_type, __typename...).
 # Usage: python3 dev/serve.py 3491, then open http://127.0.0.1:3491/home
 import http.server, json, os, random, sys, time, urllib.parse
 
@@ -152,6 +154,27 @@ def other(op):
     return {"data": {"user": {"result": {"__typename": "User", "rest_id": "42", "legacy": {"name": "Mara Lindqvist", "screen_name": "mara_lindqvist"}}}}}
 
 
+# X's newer client (x-web) gets the same timelines with other names.
+XWEB_NAMES = {"entryId": "entry_id", "sortIndex": "sort_index", "cursorType": "cursor_type", "displayType": "display_type",
+              "moduleItems": "module_items", "retweeted_status_result": "retweeted_status_results"}
+
+
+def xweb(o, key=None):
+    if isinstance(o, list):
+        return [xweb(x, key) for x in o]
+    if not isinstance(o, dict):
+        return o
+    out = {}
+    for k, v in o.items():
+        if k == "entryType" or (k == "itemType" and "__typename" in o):
+            continue
+        if (k == "type" and key == "instructions") or k == "itemType":
+            out["__typename"] = v
+            continue
+        out[XWEB_NAMES.get(k, k)] = xweb(v, k)
+    return out
+
+
 LOG = []
 RANKED = []
 ENDLESS = False  # /__endless?on=1: past its oldest post, X serves cursors for ever
@@ -161,11 +184,13 @@ SLOW = 0.15  # seconds per timeline page; /__slow?s=2 makes the stand-in crawl
 class H(http.server.SimpleHTTPRequestHandler):
     def translate_path(self, path):
         p = path.split("?")[0]
+        if p == "/home" and "xweb=1" in path:
+            return os.path.join(HERE, "x-web-mock.html")
         if p == "/home" or p == "/explore":
             return os.path.join(HERE, "x-mock.html")
         return os.path.join(EXT, p.lstrip("/"))
 
-    def timeline(self, v):
+    def timeline(self, v, newer=False):
         # X refuses API calls without its transaction id header
         if not self.headers.get("x-client-transaction-id"):
             return self.json({"errors": [{"message": "no transaction id"}]}, 404)
@@ -174,7 +199,7 @@ class H(http.server.SimpleHTTPRequestHandler):
         LOG.append(n)
         RANKED.append(v.get("enableRanking"))
         time.sleep(SLOW)
-        self.json(page(n))
+        self.json(xweb(page(n)) if newer else page(n))
 
     def json(self, obj, status=200):
         body = json.dumps(obj).encode()
@@ -196,6 +221,8 @@ class H(http.server.SimpleHTTPRequestHandler):
         q = urllib.parse.parse_qs(u.query)
         if "/graphql/" in u.path and u.path.endswith(("HomeLatestTimeline", "HomeTimeline")):
             return self.timeline(json.loads(q.get("variables", ["{}"])[0]))
+        if "/graphql/" in u.path and u.path.endswith(("HomeLatestTimelineQuery", "HomeTimelineQuery")):
+            return self.timeline(json.loads(q.get("variables", ["{}"])[0]), newer=True)
         if "/graphql/" in u.path:
             return self.json(other(u.path.rsplit("/", 1)[-1]))
         if u.path == "/__log":

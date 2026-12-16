@@ -14,6 +14,8 @@ extension/          the extension itself: load this folder unpacked
 dev/
   x-mock.html       a small stand-in for X's home page: same markup hooks
                     (data-testid), same XHR pattern, same timeline JSON shape
+  x-web-mock.html   the same for X's newer app (x-web): its frame, fetch,
+                    snake_case timelines; served at /home?xweb=1
   serve.py          serves it, with a made-up timeline API spanning ~98 hours
 test/
   run.mjs           starts the stand-in and a headless Chrome, runs e2e.mjs
@@ -50,7 +52,7 @@ The same run happens on every pull request.
 
 X ships its web app often. The usual breakages:
 
-- **Never twice stops filtering** (the switch says "Not filtering: X changed how it loads posts"). Check the timeline requests in DevTools' Network tab: the operation names (`HomeTimeline`, `HomeLatestTimeline`), the response shape (`data.home.home_timeline_urt.instructions`), or the way X reads the response (`XMLHttpRequest` and `responseText`) may have changed.
+- **Never twice stops filtering** (the switch says "Not filtering: X changed how it loads posts"). Check the timeline requests in DevTools' Network tab: the operation names (`HomeTimeline`, `HomeLatestTimeline`), the response shape (`data.home.home_timeline_urt.instructions`), or the way X reads the response (`XMLHttpRequest` and `responseText` in the older app, `fetch` in the newer x-web) may have changed. `dev/x-web-mock.html` (served at `/home?xweb=1`) stands in for the newer app.
 - **Minimalist misses a block or a menu item.** X renamed a `data-testid` or a link. The selectors are at the top of `page.js` (`KEEP`, `MENU` and the stylesheet under them).
 - **The switches don't appear.** X changed its right column; see `spot()` in `page.js`.
 - **Home's tab bar shows, or Minimalist doesn't land on Following.** X changed its tabs; see `homeTabs()` and `barOf()` in `page.js`.

@@ -702,6 +702,58 @@ await page.goto("about:blank", 300);
   check("explore: emptied the moment X opens it, back to Home after", nav === "true,false,true", nav);
 }
 
+// X's newer client (x-web, December 2026): timelines come through fetch in
+// other names (entry_id, cursor_type, __typename), the page has no test ids,
+// and Home's tab and Following's sort are kept in localStorage.
+{
+  const XWEB = BASE + "/home?xweb=1";
+  const read8 = await dev("/__ids?upto=8");
+  await page.goto(XWEB, 300);
+  await page.eval(`localStorage.clear();
+    localStorage.setItem("subfeed", ${JSON.stringify(JSON.stringify({ on: true, min: true, seen: {} }))});
+    localStorage.setItem("home.selectedTimeline.42", "for-you");
+    localStorage.setItem("home.followingSort.42", "popular"); 1`);
+  await page.eval(`(() => { const s = JSON.parse(localStorage.getItem("subfeed")); for (const id of ${JSON.stringify(read8)}) s.seen[id] = Date.now(); localStorage.setItem("subfeed", JSON.stringify(s)); return 1; })()`);
+  await fetch(BASE + "/__reset");
+  await page.goto(XWEB, 2000);
+  const xs = () => page.eval(`JSON.stringify((() => {
+    const M = window.__mock, shown = (el) => !!el && el.getBoundingClientRect().height > 0 && getComputedStyle(el).visibility !== "hidden";
+    const host = document.querySelector("subfeed-switch");
+    return { urls: M.urls, atBottom: M.atBottom, entries: M.entries.map((e) => e.entry_id),
+      ids: [...document.querySelectorAll("[role=article][data-href]")].map((a) => a.dataset.href.split("/").pop()),
+      tab: localStorage.getItem("home.selectedTimeline.42"), sort: localStorage.getItem("home.followingSort.42"),
+      card: !!host && shown(host) && !!host.closest("aside"), search: shown(document.querySelector("aside form[role=search]")),
+      blocks: [...document.querySelectorAll("aside section, aside nav")].filter(shown).length,
+      menu: [...document.querySelectorAll("[data-app-frame-nav] :is(nav a, nav button, a[href='/compose/post'], button[aria-label='Account menu'], a[aria-label=X])")].filter(shown).map((el) => el.getAttribute("aria-label")).join(),
+      tabs: shown(document.querySelector("main header [role=tablist]")), grok: shown(document.querySelector("[data-slot=xds-dock-window]")),
+      seen: Object.keys(JSON.parse(localStorage.getItem("subfeed"))?.seen || {}).length, log: JSON.parse(localStorage.getItem("subfeed.log") || "null") };
+  })())`).then(JSON.parse);
+  let x = await xs();
+  const firstVars = JSON.parse(new URL(x.urls[0], BASE).searchParams.get("variables"));
+  check("newer client: Following opens, newest first", x.tab === "following" && x.sort === "recent" && /HomeLatestTimelineQuery/.test(x.urls[0]) && firstVars.enableRanking === false, `${x.tab} ${x.sort} ${x.urls[0].split("?")[0]} enableRanking=${firstVars.enableRanking}`);
+  check("newer client: read posts, ads and suggestions never drawn", x.ids.length >= 10 && !x.ids.some((id) => read8.includes(id)) && !x.entries.some((e) => /^(promoted|who-to-follow|messageprompt)/.test(e)), `posts=${x.ids.length} read shown=${x.ids.filter((id) => read8.includes(id)).length} entries=${x.entries.filter((e) => /^(promoted|who|message)/.test(e)).join()}`);
+  check("newer client: counted in the log", x.log?.v === VERSION && x.log.recent.at(-1)?.op === "HomeLatestTimeline" && x.log.recent.at(-1).read >= 6 && x.log.recent.at(-1).ranked === false, JSON.stringify(x.log?.recent.at(-1)));
+  check("newer client: right column keeps its search bar and the card", x.card && x.search && x.blocks === 0, `card=${x.card} search=${x.search} blocks shown=${x.blocks}`);
+  check("newer client: left menu keeps Home, Notifications, Profile and Post", x.menu === "Home,Notifications,Profile,Post", x.menu);
+  check("newer client: no tab bar and no Grok button", !x.tabs && !x.grok, `tabs=${x.tabs} grok=${x.grok}`);
+  for (let i = 0; i < 6; i++) {
+    await page.eval("window.scrollBy(0, 420); 1");
+    await sleep(1300);
+  }
+  await sleep(2300); // read posts are saved two seconds after the last one
+  x = await xs();
+  check("newer client: posts on screen are marked read", x.seen >= 8 + 6, `seen=${x.seen}`);
+  await scrollToEnd(40);
+  x = await xs();
+  // Age = when it reached the timeline: a repost's own id, in its entry id.
+  const oldestX = Math.max(...x.entries.filter((e) => /^tweet-\d+$/.test(e)).map((e) => (Date.now() - (Number(BigInt(e.slice(6)) >> 22n) + 1288834974657)) / 3600e3));
+  check("newer client: Following ends at 72 h", x.atBottom === true && oldestX < 72 && oldestX > 60, `atBottom=${x.atBottom} oldest=${oldestX.toFixed(1)} h requests=${x.urls.length}`);
+  await page.eval(`localStorage.clear(); localStorage.setItem("home.selectedTimeline.42", "for-you"); localStorage.setItem("home.followingSort.42", "popular"); 1`);
+  await page.goto(XWEB, 1500);
+  x = await xs();
+  check("newer client control: switches off, X's choices and its column stay", x.tab === "for-you" && x.sort === "popular" && x.blocks > 0 && x.tabs && /HomeTimelineQuery/.test(x.urls[0]), `${x.tab} ${x.sort} blocks=${x.blocks}`);
+}
+
 const failed = results.filter((r) => !r.ok).length;
 console.log(failed ? `${failed} FAILED` : "ALL PASS");
 process.exit(failed ? 1 : 0);

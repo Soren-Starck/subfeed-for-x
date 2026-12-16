@@ -28,7 +28,7 @@
    why it runs in the page's world, at document_start. */
 (() => {
   "use strict";
-  const VERSION = "0.10.0";
+  const VERSION = "0.11.1";
   const HOUR = 3600e3;
   const DAY = 24 * HOUR;
   const DAYS = 3; // the period, until you choose another
@@ -38,7 +38,9 @@
   // The period has a key of its own: a copy of this script from before 0.9, still
   // running in a tab that was open, rewrites KEY with only what it knows.
   const DAYS_KEY = KEY + ".days";
-  const TIMELINE = /\/graphql\/[\w-]+\/(HomeTimeline|HomeLatestTimeline)(?:[?/]|$)/;
+  // X's older client names its calls HomeTimeline, its newer one (x-web, since
+  // December 2026) HomeTimelineQuery.
+  const TIMELINE = /\/graphql\/[\w-]+\/(HomeTimeline|HomeLatestTimeline)(?:Query)?(?:[?/]|$)/;
   const GRAPHQL = /\/graphql\/[\w-]+\/(\w+)(?:[?/]|$)/;
   const STATUS = /\/status\/(\d+)/;
   const EPOCH = 1288834974657; // X's snowflake ids carry their creation time
@@ -113,7 +115,11 @@
     '[data-testid="AppTabBar_Profile_Link"]', '[aria-label="Profile"]',
     '[data-testid="SideNav_NewTweet_Button"]', '[href="/compose/post"]',
   ].join(", ");
-  const MENU = 'header[role="banner"] nav[role="navigation"]';
+  // X has two web clients: the older one marks its parts with test ids, the
+  // newer one (x-web, which X moves accounts to since December 2026) has none,
+  // so its parts are found by their place in its frame.
+  const MENU = ':is(header[role="banner"] nav[role="navigation"], [data-app-frame-nav] nav)';
+  const COLUMN = ':is([data-testid="sidebarColumn"], [data-app-frame] > div > div > aside)';
   // On a phone the menu is a bottom bar and a drawer (behind your picture):
   // these go from both, and from the desktop menu's "More".
   const EXTRAS = [
@@ -124,10 +130,13 @@
   ].join(", ");
   const pageSheet = new CSSStyleSheet();
   pageSheet.replaceSync(`
-    html[data-subfeed-min] [data-testid="sidebarColumn"]:not(:has(subfeed-switch)) { visibility: hidden !important; }
+    html[data-subfeed-min] ${COLUMN}:not(:has(subfeed-switch)) { visibility: hidden !important; }
     html[data-subfeed-min] subfeed-switch ~ *,
     html[data-subfeed-min] header[role="banner"] h1,
+    html[data-subfeed-min] [data-app-frame-nav] > div > div:has(> a[aria-label="X"]),
     html[data-subfeed-min] [data-testid="SideNav_AccountSwitcher_Button"],
+    html[data-subfeed-min] [data-app-frame-nav] button[aria-label="Account menu"],
+    html[data-subfeed-min] [data-slot="xds-dock-window"]:has([data-icon="icon-logo-grok"]),
     html[data-subfeed-min] [data-subfeed-tabs],
     html[data-subfeed-home] [data-testid="TopNavBar"] [role="tablist"] > :not(:nth-child(2)),
     html[data-subfeed-min] ${MENU} :is(a, button):not(${KEEP}),
@@ -143,9 +152,12 @@
     html[data-subfeed-min] [data-testid="verified_profile_visitor_upsell"],
     html[data-subfeed-min] [data-testid="super-upsell-UpsellCardRenderProperties"],
     html[data-subfeed-min] [data-testid="primaryColumn"] aside[role="complementary"],
+    html[data-subfeed-min] [data-app-frame] main [data-who-to-follow],
     html[data-subfeed-min] [data-testid="cellInnerDiv"]:has([data-testid="placementTracking"] article[data-testid="tweet"]),
     html[data-subfeed-explore] :is([data-testid="primaryColumn"], [data-testid="TopNavBar"]) nav:has([role="tablist"]),
-    html[data-subfeed-explore] [data-testid="primaryColumn"] section { display: none !important; }
+    html[data-subfeed-explore] [data-testid="primaryColumn"] section,
+    html[data-subfeed-explore] [data-app-frame] main header [role="tablist"],
+    html[data-subfeed-explore] [data-app-frame] main section { display: none !important; }
   `);
   // Explore without what X picks for you: only its search box stays.
   const EXPLORE = /^\/explore(\/|$)/;
@@ -158,17 +170,32 @@
     const home = S.min && location.pathname === "/home";
     if (html.hasAttribute("data-subfeed-home") !== home) html.toggleAttribute("data-subfeed-home", home);
   }
+  // X's newer client keeps Home's tab and Following's sort in localStorage,
+  // per account, and reads them as Home opens: Following, newest first.
+  function following() {
+    if (!S.min) return;
+    try {
+      const keys = Object.keys(localStorage);
+      let user = keys.map((k) => /^home\.(?:selectedTimeline|followingSort(?:InUse)?)\.(\d+)$/.exec(k)?.[1]).find(Boolean);
+      user ||= /(?:^|;\s*)twid=u(?:%3D|=)(\d+)/.exec(document.cookie)?.[1];
+      if (!user) return;
+      const want = { [`home.selectedTimeline.${user}`]: "following", [`home.followingSort.${user}`]: "recent", [`home.followingSortInUse.${user}`]: "recent" };
+      for (const [k, v] of Object.entries(want)) if (localStorage.getItem(k) !== v) localStorage.setItem(k, v);
+    } catch {}
+  }
   minimal();
+  following();
   // X changes pages without loading one: Explore is emptied before it draws.
   for (const name of ["pushState", "replaceState"]) {
     const native = history[name];
     history[name] = function () {
+      if (location.pathname !== "/home") following();
       const out = native.apply(this, arguments);
       minimal();
       return out;
     };
   }
-  addEventListener("popstate", minimal);
+  addEventListener("popstate", () => (following(), minimal()));
 
   // ---------- one copy per page. After the extension reloads, Chromium can
   // keep injecting the copy it had before into X tabs that were already open,
@@ -200,12 +227,20 @@
     }
   };
   const unwrap = (r) => (r && r.__typename === "TweetWithVisibilityResults" ? r.tweet : r);
+  // The two clients get the same timelines with other names: entryId or
+  // entry_id, cursorType or cursor_type, an instruction's type or __typename.
+  const entryId = (e) => e?.entryId ?? e?.entry_id ?? "";
+  const cursorType = (e) => e?.content?.cursorType ?? e?.content?.cursor_type;
+  const kind = (ins) => ins?.type ?? ins?.__typename;
+  const isAd = (ic) => !!(ic?.promotedMetadata || ic?.promoted_metadata);
+  // A new instruction, named the way the response names its own.
+  const instruction = (list, type, fields) => (list.some((i) => "__typename" in i && !("type" in i)) ? { __typename: type, ...fields } : { type, ...fields });
 
   function post(ic) {
-    if (!ic || ic.itemType !== "TimelineTweet" || ic.promotedMetadata) return null;
+    if (!ic || (ic.itemType ?? ic.__typename) !== "TimelineTweet" || isAd(ic)) return null;
     const t = unwrap(ic.tweet_results?.result);
     if (!t?.rest_id) return null;
-    const original = unwrap(t.legacy?.retweeted_status_result?.result);
+    const original = unwrap((t.legacy?.retweeted_status_result ?? t.legacy?.retweeted_status_results)?.result);
     // Age = when it reached your timeline (a repost's own id); identity = the
     // original post, so the same post reposted by three people shows once.
     return { id: original?.rest_id || t.rest_id, at: idTime(t.rest_id) };
@@ -214,7 +249,7 @@
   // The posts in a timeline entry, or null for anything that isn't only
   // organic posts (ads, cursors, who-to-follow...), which is left alone.
   function postsOf(entry) {
-    if (/^promoted/i.test(entry.entryId || "")) return null;
+    if (/^promoted/i.test(entryId(entry))) return null;
     const c = entry.content || {};
     const ics = c.itemContent ? [c.itemContent] : Array.isArray(c.items) ? c.items.map((i) => i?.item?.itemContent) : [];
     const posts = ics.map(post);
@@ -225,13 +260,13 @@
     const ins = json?.data?.home?.home_timeline_urt?.instructions;
     return Array.isArray(ins) ? ins : null;
   };
-  const isEnd = (ins) => ins.type === "TimelineTerminateTimeline" && ins.direction === "Bottom";
-  const isCursor = (entry) => !!entry?.content?.cursorType;
+  const isEnd = (ins) => kind(ins) === "TimelineTerminateTimeline" && ins.direction === "Bottom";
+  const isCursor = (entry) => !!cursorType(entry);
+  const end = (list) => instruction(list, "TimelineTerminateTimeline", { direction: "Bottom" });
 
   // ---------- Minimalist in X's timelines: ads and suggestions, found by the
   // entry ids X gives them, are taken out of every timeline it loads.
   const SUGGESTED = /^(promoted|who-?to-?(follow|subscribe)|(communit(y|ies)|topics?|lists?)-to-(join|follow)|tweetdetailrelatedtweets|messageprompt|relevance-?prompt|pivot)/i;
-  const isAd = (ic) => !!ic?.promotedMetadata;
   // Every list of instructions in a response, wherever X puts it (Home,
   // TweetDetail, UserTweets, SearchTimeline...).
   function instructionLists(obj, out = [], depth = 0) {
@@ -243,9 +278,9 @@
   // Takes ads and suggestions out, in place; returns how many went.
   function tidy(json) {
     let cut = 0;
-    const keepItem = (it) => !SUGGESTED.test(it?.entryId || "") && !isAd(it?.item?.itemContent);
+    const keepItem = (it) => !SUGGESTED.test(entryId(it)) && !isAd(it?.item?.itemContent);
     const keepEntry = (e) => {
-      if (SUGGESTED.test(e?.entryId || "") || isAd(e?.content?.itemContent)) return false;
+      if (SUGGESTED.test(entryId(e)) || isAd(e?.content?.itemContent)) return false;
       const items = e?.content?.items;
       if (Array.isArray(items)) {
         e.content.items = items.filter(keepItem);
@@ -260,10 +295,11 @@
           ins.entries = ins.entries.filter(keepEntry);
           cut += n - ins.entries.length;
         }
-        if (Array.isArray(ins.moduleItems)) {
-          const n = ins.moduleItems.length;
-          ins.moduleItems = ins.moduleItems.filter(keepItem);
-          cut += n - ins.moduleItems.length;
+        for (const key of ["moduleItems", "module_items"]) {
+          if (!Array.isArray(ins[key])) continue;
+          const n = ins[key].length;
+          ins[key] = ins[key].filter(keepItem);
+          cut += n - ins[key].length;
         }
       }
     }
@@ -308,7 +344,7 @@
     const times = [];
     let count = 0;
     for (const ins of instructionsOf(json) || []) {
-      if (ins.type !== "TimelineAddEntries" || !Array.isArray(ins.entries)) continue;
+      if (kind(ins) !== "TimelineAddEntries" || !Array.isArray(ins.entries)) continue;
       for (const entry of ins.entries) {
         const posts = postsOf(entry);
         if (!posts) continue;
@@ -422,9 +458,9 @@
       // empty and ends at once, so not one of its posts can show.
       if (req.op === "HomeTimeline") {
         for (const ins of instructions) {
-          if (ins.type === "TimelineAddEntries" && Array.isArray(ins.entries)) ins.entries = ins.entries.filter(isCursor);
+          if (kind(ins) === "TimelineAddEntries" && Array.isArray(ins.entries)) ins.entries = ins.entries.filter(isCursor);
         }
-        if (!instructions.some(isEnd)) instructions.push({ type: "TimelineTerminateTimeline", direction: "Bottom" });
+        if (!instructions.some(isEnd)) instructions.push(end(instructions));
         return { ...r, end: true, forYou: true };
       }
     }
@@ -432,7 +468,7 @@
     const cutoff = Date.now() - days * DAY;
     let reachedOld = false;
     for (const ins of instructions) {
-      if (ins.type !== "TimelineAddEntries" || !Array.isArray(ins.entries)) continue;
+      if (kind(ins) !== "TimelineAddEntries" || !Array.isArray(ins.entries)) continue;
       ins.entries = ins.entries.filter((entry) => {
         const posts = postsOf(entry);
         if (!posts) return true;
@@ -454,13 +490,13 @@
     // the ones from skipped pages would pile up on top of each other.
     if (!r.kept && (r.read || r.old)) {
       for (const ins of instructions) {
-        if (ins.type === "TimelineAddEntries" && Array.isArray(ins.entries)) ins.entries = ins.entries.filter((e) => e.content?.cursorType);
+        if (kind(ins) === "TimelineAddEntries" && Array.isArray(ins.entries)) ins.entries = ins.entries.filter(isCursor);
       }
     }
     // Following runs newest first: past the period there is nothing left to
     // show, so tell X the timeline ends here (it then stops fetching older pages).
     r.end = reachedOld && req.op === "HomeLatestTimeline" && !req.ranked;
-    if (r.end && !instructions.some(isEnd)) instructions.push({ type: "TimelineTerminateTimeline", direction: "Bottom" });
+    if (r.end && !instructions.some(isEnd)) instructions.push(end(instructions));
     return r;
   }
 
@@ -478,9 +514,9 @@
   function cursorOf(json, type) {
     let value = null;
     for (const ins of instructionsOf(json) || []) {
-      if (ins.type === "TimelineAddEntries") {
-        for (const e of ins.entries || []) if (e.content?.cursorType === type) value = e.content.value;
-      } else if (ins.type === "TimelineReplaceEntry" && ins.entry?.content?.cursorType === type) {
+      if (kind(ins) === "TimelineAddEntries") {
+        for (const e of ins.entries || []) if (cursorType(e) === type) value = e.content.value;
+      } else if (kind(ins) === "TimelineReplaceEntry" && cursorType(ins.entry) === type) {
         value = ins.entry.content.value;
       }
     }
@@ -491,54 +527,66 @@
   // bottom cursor moves on to `page`'s, so X's next "load more" continues there.
   function merge(into, page) {
     const list = instructionsOf(into);
-    let adds = list.find((ins) => ins.type === "TimelineAddEntries");
-    if (!adds) list.unshift((adds = { type: "TimelineAddEntries", entries: [] }));
-    const known = new Set(adds.entries.map((e) => e.entryId));
+    let adds = list.find((ins) => kind(ins) === "TimelineAddEntries");
+    if (!adds) list.unshift((adds = instruction(list, "TimelineAddEntries", { entries: [] })));
+    const known = new Set(adds.entries.map(entryId));
     const fresh = [];
     let bottom = null;
     for (const ins of instructionsOf(page)) {
-      if (ins.type === "TimelineAddEntries") {
+      if (kind(ins) === "TimelineAddEntries") {
         for (const e of ins.entries || []) {
-          const type = e.content?.cursorType;
+          const type = cursorType(e);
           if (type === "Bottom") bottom = e;
-          else if (!type && !known.has(e.entryId)) known.add(e.entryId), fresh.push(e);
+          else if (!type && !known.has(entryId(e))) known.add(entryId(e)), fresh.push(e);
         }
-      } else if (ins.type === "TimelineReplaceEntry" && ins.entry?.content?.cursorType === "Bottom") {
+      } else if (kind(ins) === "TimelineReplaceEntry" && cursorType(ins.entry) === "Bottom") {
         bottom = ins.entry;
       } else if (isEnd(ins) && !list.some(isEnd)) {
         list.push(ins);
       }
     }
-    const isBottom = (e) => e.content?.cursorType === "Bottom";
-    const cursors = adds.entries.filter((e) => e.content?.cursorType && !isBottom(e));
+    const isBottom = (e) => cursorType(e) === "Bottom";
+    const cursors = adds.entries.filter((e) => isCursor(e) && !isBottom(e));
     const old = adds.entries.find(isBottom);
-    adds.entries = [...adds.entries.filter((e) => !e.content?.cursorType), ...fresh, ...cursors];
+    adds.entries = [...adds.entries.filter((e) => !isCursor(e)), ...fresh, ...cursors];
     for (const ins of list) {
-      if (ins.type === "TimelineReplaceEntry" && ins.entry?.content?.cursorType === "Bottom" && bottom) ins.entry = { ...ins.entry, content: bottom.content };
+      if (kind(ins) === "TimelineReplaceEntry" && isBottom(ins.entry) && bottom) ins.entry = { ...ins.entry, content: bottom.content };
     }
-    if (bottom) adds.entries.push(old ? { ...old, content: bottom.content, sortIndex: bottom.sortIndex ?? old.sortIndex } : bottom);
+    if (bottom && old) {
+      const moved = { ...old, content: bottom.content };
+      for (const key of ["sortIndex", "sort_index"]) if (key in moved) moved[key] = bottom[key] ?? old[key];
+      adds.entries.push(moved);
+    } else if (bottom) adds.entries.push(bottom);
   }
 
   // X's request again, one page further down: same method, headers and body.
   function more(req, cursor) {
-    return new Promise((resolve) => {
-      let url = req.url;
-      let body = req.body;
-      try {
-        if (typeof body === "string" && body) {
-          const b = JSON.parse(body);
-          b.variables = { ...b.variables, cursor };
-          body = JSON.stringify(b);
-        } else {
-          const u = new URL(url, location.href);
-          const v = JSON.parse(u.searchParams.get("variables") || "{}");
-          v.cursor = cursor;
-          u.searchParams.set("variables", JSON.stringify(v));
-          url = u.href;
-        }
-      } catch {
-        return resolve({ status: -1, json: null });
+    let url = req.url;
+    let body = req.body;
+    try {
+      if (typeof body === "string" && body) {
+        const b = JSON.parse(body);
+        b.variables = { ...b.variables, cursor };
+        body = JSON.stringify(b);
+      } else {
+        const u = new URL(url, location.href);
+        const v = JSON.parse(u.searchParams.get("variables") || "{}");
+        v.cursor = cursor;
+        u.searchParams.set("variables", JSON.stringify(v));
+        url = u.href;
       }
+    } catch {
+      return Promise.resolve({ status: -1, json: null });
+    }
+    // The newer client asked with fetch: so does this, with its headers.
+    if (req.via === "fetch") {
+      const init = { ...req.init, method: req.method, body, signal: AbortSignal.timeout(15000) };
+      if (req.method === "GET" || req.method === "HEAD") delete init.body;
+      return nativeFetch(url, init)
+        .then(async (res) => ({ status: res.status, json: res.status === 200 ? await res.json().catch(() => null) : null }))
+        .catch(() => ({ status: 0, json: null }));
+    }
+    return new Promise((resolve) => {
       const x = new XMLHttpRequest();
       open.call(x, req.method, url);
       x.withCredentials = true;
@@ -567,7 +615,7 @@
     let known = 0;
     for (const e of entries) {
       const posts = postsOf(e);
-      const k = (e.entryId || "").split("-")[0] + (posts ? "" : "?");
+      const k = entryId(e).split("-")[0] + (posts ? "" : "?");
       kinds[k] = (kinds[k] || 0) + 1;
       if (posts?.every((p) => p.id in S.seen)) known++;
     }
@@ -575,19 +623,18 @@
       kinds: Object.entries(kinds).map(([k, n]) => `${k}:${n}`).join(","),
       known,
       seen: Object.keys(S.seen).length,
-      ins: list.map((i) => i.type.replace("Timeline", "") + (Array.isArray(i.entries) ? ":" + i.entries.length : "")).join(","),
-      cur: entries.filter((e) => /cursor/i.test(e.entryId || "") || e.content?.cursorType).map((e) => `${(e.entryId || "").split("-").slice(0, 2).join("-")}:${e.content?.cursorType || Object.keys(e.content || {}).join("/")}`).join(","),
+      ins: list.map((i) => String(kind(i)).replace("Timeline", "") + (Array.isArray(i.entries) ? ":" + i.entries.length : "")).join(","),
+      cur: entries.filter((e) => /cursor/i.test(entryId(e)) || isCursor(e)).map((e) => `${entryId(e).split("-").slice(0, 2).join("-")}:${cursorType(e) || Object.keys(e.content || {}).join("/")}`).join(","),
     };
   }
 
-  async function fill(xhr) {
-    const req = xhr[REQ];
-    const raw = nativeText.call(xhr);
+  // One timeline response, filtered and topped up: what X gets instead.
+  async function fill(req, raw) {
     const json = JSON.parse(raw);
     req.shape ||= shape(json);
     req.held = true;
     const r = filter(json, req);
-    if (!r) return (xhr[OUT] = { json, text: raw });
+    if (!r) return { json, text: raw };
     const total = { ...r, pages: 0 };
     const t0 = Date.now();
     // Only a first load or X's "load older" is topped up, never its polls for newer posts.
@@ -623,7 +670,7 @@
     const top = cursorOf(json, "Top");
     if (top) tops.add(top);
     done(req, total, Date.now() - t0);
-    return (xhr[OUT] = { json, text: total.read || total.old || total.end || total.cut ? JSON.stringify(json) : raw });
+    return { json, text: total.read || total.old || total.end || total.cut ? JSON.stringify(json) : raw };
   }
 
   function done(req, r, ms) {
@@ -713,7 +760,9 @@
       const ready = this.readyState === 4 && this.status === 200 && (!this.responseType || this.responseType === "text");
       if (!ready) return handler.call(this, ev);
       // If topping up fails, X gets the filtered page as it came.
-      (this[FILL] ||= fill(this).catch(() => (this[HELD] = false))).then(() => handler.call(this, ev));
+      (this[FILL] ||= fill(this[REQ], nativeText.call(this))
+        .then((out) => (this[OUT] = out))
+        .catch(() => (this[HELD] = false))).then(() => handler.call(this, ev));
     };
   }
   // The response as X gets it. Read before the held handler is done (X's
@@ -764,6 +813,77 @@
     });
   }
 
+  // ---------- the same, for X's newer client (x-web), which asks with fetch.
+  // X waits for the answer, so the page is topped up before it draws anything.
+  const nativeFetch = window.fetch;
+  const jsonOf = (res) => res.ok && /json/i.test(res.headers.get("content-type") || "");
+  // X's answer with another body; the rest stays as it came.
+  function answer(res, text) {
+    const headers = new Headers(res.headers);
+    headers.delete("content-length");
+    headers.delete("content-encoding");
+    const out = new Response(text, { status: res.status, statusText: res.statusText, headers });
+    for (const key of ["url", "redirected"]) {
+      try {
+        Object.defineProperty(out, key, { value: res[key] });
+      } catch {}
+    }
+    return out;
+  }
+  async function timeline(m, url, init) {
+    const method = String(init.method || "GET").toUpperCase();
+    let body = init.body;
+    if (S.min && m[1] === "HomeLatestTimeline") {
+      url = newestFirst(url);
+      if (typeof body === "string" && /"enableRanking":\s*true/.test(body)) {
+        try {
+          const b = JSON.parse(body);
+          b.variables.enableRanking = false;
+          body = JSON.stringify(b);
+        } catch {}
+      }
+    }
+    const req = { op: m[1], via: "fetch", method, url, init: { ...init, body }, body, headers: [], sent: Date.now() };
+    req.ranked = /enableRanking(%22)?(%3A|":)true/.test(url) || (typeof body === "string" && /"enableRanking":\s*true/.test(body));
+    try {
+      const v = typeof body === "string" && body ? JSON.parse(body).variables : JSON.parse(new URL(url, location.href).searchParams.get("variables") || "{}");
+      req.cursor = v?.cursor || null;
+      req.count = v?.count;
+      req.ctx = v?.requestContext;
+    } catch {}
+    const res = await nativeFetch(url, req.init);
+    if (!jsonOf(res)) return res;
+    const raw = await res.clone().text();
+    try {
+      const out = await fill(req, raw);
+      return out.text === raw ? res : answer(res, out.text);
+    } catch {
+      return res;
+    }
+  }
+  async function other(url, init) {
+    const res = await nativeFetch(url, init);
+    if (!S.min || !jsonOf(res)) return res;
+    try {
+      const json = JSON.parse(await res.clone().text());
+      const cut = tidy(json);
+      if (!cut) return res;
+      stats.cut += cut;
+      writeLog();
+      return answer(res, JSON.stringify(json));
+    } catch {
+      return res;
+    }
+  }
+  window.fetch = function (input, init) {
+    // X passes the address as text; anything else goes through untouched.
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : null;
+    const m = url && TIMELINE.exec(url);
+    if (m) return timeline(m, url, init || {});
+    if (url && S.min && GRAPHQL.test(url)) return other(url, init);
+    return nativeFetch.apply(this, arguments);
+  };
+
   // Last few timeline responses and the card's state, for bug reports: counts
   // and entry kinds only, never what a post says or who wrote it.
   const recent = [];
@@ -788,10 +908,12 @@
   // ---------- reading: a post counts as read after ~0.8 s mostly on screen
   const watched = new Set();
   const timers = new Map();
+  // The post's own link: its time (older client), or the post itself (newer).
   const idOf = (article) => {
-    const href = article.querySelector('a[href*="/status/"] time')?.closest("a")?.getAttribute("href");
+    const href = article.getAttribute("data-href") || article.querySelector('a[href*="/status/"] time')?.closest("a")?.getAttribute("href") || article.querySelector('a[id$="-time"][href*="/status/"]')?.getAttribute("href");
     return href?.match(STATUS)?.[1] || null;
   };
+  const isPost = (el) => (el.tagName === "ARTICLE" ? el.getAttribute("data-testid") === "tweet" : el.matches('[role="article"][data-href*="/status/"]'));
   const io = new IntersectionObserver(
     (entries) => {
       for (const e of entries) {
@@ -825,8 +947,8 @@
   }
   function scan() {
     for (const el of watched) if (!el.isConnected) unwatch(el);
-    for (const a of document.getElementsByTagName("article")) {
-      if (watched.has(a) || a.getAttribute("data-testid") !== "tweet") continue;
+    for (const a of document.querySelectorAll('article[data-testid="tweet"], [role="article"][data-href*="/status/"]')) {
+      if (watched.has(a) || !isPost(a)) continue;
       const id = idOf(a);
       if (!id || id in S.seen) continue;
       watched.add(a);
@@ -974,6 +1096,7 @@
   function toggleMin() {
     save({ min: !S.min });
     minimal();
+    following();
     homeTabs();
     paint();
     record();
@@ -990,8 +1113,13 @@
   }
 
   function theme() {
-    const bg = getComputedStyle(document.body).backgroundColor;
-    return bg === "rgb(0, 0, 0)" ? "dark" : bg === "rgb(21, 32, 43)" ? "dim" : "light";
+    // The newer client paints its background on the page, not the body.
+    const clear = (c) => !c || c === "transparent" || c === "rgba(0, 0, 0, 0)";
+    let bg = getComputedStyle(document.body).backgroundColor;
+    if (clear(bg)) bg = getComputedStyle(document.documentElement).backgroundColor;
+    if (bg === "rgb(21, 32, 43)") return "dim";
+    const [r, g, b] = (bg.match(/\d+(\.\d+)?/g) || [255, 255, 255]).map(Number);
+    return clear(bg) || r * 0.3 + g * 0.59 + b * 0.11 > 128 ? "light" : "dark";
   }
 
   function paint() {
@@ -1111,7 +1239,7 @@
 
   function placeCard() {
     if (!column?.isConnected) {
-      column = document.querySelector('[data-testid="sidebarColumn"]');
+      column = document.querySelector(COLUMN);
       columnObs.disconnect();
       if (column) columnObs.observe(column, { childList: true, subtree: true });
     }
@@ -1137,7 +1265,7 @@
     tabsDone = false;
     if (!S.min || location.pathname !== "/home") return;
     // A phone's (or a narrow window's) tabs sit in X's top bar, outside the column.
-    const list = document.querySelector('[data-testid="primaryColumn"] [role="tablist"], [data-testid="TopNavBar"] [role="tablist"]');
+    const list = document.querySelector(`[data-testid="primaryColumn"] [role="tablist"], [data-testid="TopNavBar"] [role="tablist"], [data-app-frame] main header [role="tablist"]`);
     if (!list) return;
     // For you and Following always come first; pinned lists can only follow.
     const following = list.querySelector('[role="tab"][data-pinned-timeline="following"]') || list.querySelectorAll('[role="tab"]')[1];
@@ -1165,7 +1293,7 @@
     let bar = list;
     for (let up = 0; up < 12; up++) {
       const parent = bar.parentElement;
-      if (!parent || parent.matches('[data-testid="primaryColumn"]') || parent.querySelector('section, [role="progressbar"], [data-testid="cellInnerDiv"]')) break;
+      if (!parent || parent.matches('[data-testid="primaryColumn"], main, main > div') || parent.querySelector('section, ul, [role="progressbar"], [data-testid="cellInnerDiv"]')) break;
       if (parent.getBoundingClientRect().height > height + 4) break;
       bar = parent;
     }
@@ -1178,7 +1306,7 @@
   function record() {
     layoutTimer ||= setTimeout(() => {
       layoutTimer = 0;
-      const seen = { column: layout(), menu: menu(), tabs: tabs(), bar: bottomBar() };
+      const seen = { column: layout(), menu: menu(), tabs: tabs(), bar: bottomBar(), posts: document.querySelectorAll('article[data-testid="tweet"], [role="article"][data-href*="/status/"]').length };
       const next = JSON.stringify(seen);
       if ((!seen.column && !seen.menu && !seen.tabs && !seen.bar) || next === recorded) return;
       recorded = next;
@@ -1197,7 +1325,7 @@
       return `${name}:${el.matches(KEEP) ? "keep" : "hide"}/${Math.round(el.getBoundingClientRect().height)}`;
     });
     const h = (sel) => Math.round(document.querySelector(sel)?.getBoundingClientRect().height ?? -1);
-    return `logo/${h('header[role="banner"] h1')} ${items.join(" ")} post/${h('[data-testid="SideNav_NewTweet_Button"]')} account/${h('[data-testid="SideNav_AccountSwitcher_Button"]')}`;
+    return `logo/${h('header[role="banner"] h1, [data-app-frame-nav] a[aria-label="X"]')} ${items.join(" ")} post/${h('[data-testid="SideNav_NewTweet_Button"], [data-app-frame-nav] a[href="/compose/post"]')} account/${h('[data-testid="SideNav_AccountSwitcher_Button"], [data-app-frame-nav] button[aria-label="Account menu"]')}`;
   }
 
   // A phone's bottom bar, for the log: each link and its height (0 = hidden).
@@ -1209,7 +1337,7 @@
 
   // Home's tabs, for the log: which one is open, and the hidden bar's height.
   function tabs() {
-    const list = location.pathname === "/home" && document.querySelector('[data-testid="primaryColumn"] [role="tablist"], [data-testid="TopNavBar"] [role="tablist"]');
+    const list = location.pathname === "/home" && document.querySelector('[data-testid="primaryColumn"] [role="tablist"], [data-testid="TopNavBar"] [role="tablist"], [data-app-frame] main header [role="tablist"]');
     if (!list) return "";
     const all = [...list.querySelectorAll('[role="tab"]')];
     let up = 0;

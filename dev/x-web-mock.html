@@ -1,0 +1,139 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Home / X (newer client stand-in)</title>
+<!-- page.js first, as document_start would run it -->
+<script src="/src/page.js"></script>
+<style>
+  body { margin: 0; background: #fff; color: #0f1419; font-family: -apple-system, system-ui, sans-serif; font-size: 15px; }
+  [data-app-frame] > div { display: grid; grid-template-columns: 220px 1fr; justify-content: center; }
+  [data-app-frame-nav] > div { position: sticky; top: 0; display: flex; flex-direction: column; height: 100vh; }
+  [data-app-frame-nav] a, [data-app-frame-nav] button { all: unset; display: block; padding: 10px 12px; font-size: 18px; cursor: pointer; }
+  [data-app-frame-nav] nav { display: flex; flex-direction: column; }
+  .cols { display: grid; grid-template-columns: 600px 350px; }
+  main { border-left: 1px solid #eff3f4; border-right: 1px solid #eff3f4; min-height: 100vh; }
+  header[data-page-header] { position: sticky; top: 0; background: #fff; z-index: 2; }
+  [role=tablist] { display: flex; border-bottom: 1px solid #eff3f4; }
+  [role=tab] { all: unset; flex: 1; text-align: center; padding: 16px; cursor: pointer; color: #536471; }
+  [role=tab][aria-selected=true] { color: #0f1419; font-weight: 700; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { border-bottom: 1px solid #eff3f4; padding: 12px 16px; }
+  .txt { white-space: pre-wrap; }
+  aside > div > div { position: sticky; top: 0; padding: 6px 16px; display: flex; flex-direction: column; gap: 16px; }
+  aside input { width: 100%; box-sizing: border-box; border-radius: 999px; border: 1px solid #eff3f4; padding: 10px 16px; font: inherit; }
+  section { border: 1px solid #eff3f4; border-radius: 16px; padding: 12px 16px; }
+  .end { padding: 32px; text-align: center; color: #536471; }
+</style>
+</head>
+<body>
+<!-- X's newer client (x-web) as of December 2026: no test ids, a frame of
+     plain elements, timelines loaded with fetch. -->
+<div data-app-frame>
+  <div>
+    <div data-app-frame-nav>
+      <div>
+        <div><a aria-label="X" href="/home">𝕏</a></div>
+        <div data-rail-overflow>
+          <nav aria-label="Primary">
+            <a aria-label="Home" href="/home">Home</a>
+            <a aria-label="Search and explore" href="/explore">Explore</a>
+            <a aria-label="Notifications" href="/notifications">Notifications</a>
+            <a aria-label="Chat" href="/i/chat">Chat</a>
+            <a aria-label="Grok" href="/i/grok">Grok</a>
+            <a aria-label="Subscription" href="/i/premium">Subscription</a>
+            <a aria-label="History" href="/i/history">History</a>
+            <a aria-label="Profile" href="/mara_lindqvist">Profile</a>
+            <button aria-label="More menu items" aria-haspopup="menu">More</button>
+          </nav>
+          <div><a aria-label="Post" href="/compose/post">Post</a></div>
+        </div>
+        <div><button aria-label="Account menu" aria-haspopup="menu">Mara Lindqvist</button></div>
+      </div>
+    </div>
+    <div class="cols">
+      <main>
+        <div>
+          <header data-page-header>
+            <h1 hidden>Home</h1>
+            <div data-orientation="horizontal"><div><div role="tablist">
+              <button role="tab" data-pinned-timeline="for-you" aria-selected="true">For you</button>
+              <button role="tab" data-pinned-timeline="following" aria-selected="false">Following</button>
+            </div><button aria-label="Manage timelines">+</button></div></div>
+          </header>
+          <ul id="feed"></ul>
+          <div class="end" id="spinner"></div>
+        </div>
+      </main>
+      <aside>
+        <div>
+          <div>
+            <div><form role="search" aria-label="Search"><input placeholder="Search" aria-label="Search query"></form></div>
+            <template></template>
+            <section id="news"><h2>Today’s News</h2><p>Something happened.</p></section>
+            <section><h2>What’s happening</h2><p>Trends.</p></section>
+            <section><h2>Who to follow</h2><div data-who-to-follow>People.</div></section>
+            <nav aria-label="Footer">Terms · Privacy</nav>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </div>
+</div>
+<div data-slot="xds-dock"><div data-slot="xds-dock-window"><button aria-label="Expand Grok"><svg data-icon="icon-logo-grok"></svg></button></div></div>
+<script>
+(() => {
+  // Like x-web: the tab and Following's sort come from localStorage (per
+  // account), timelines from fetch, read with res.json().
+  const user = "42";
+  const M = (window.__mock = { entries: [], atBottom: false, loading: false, requests: 0, urls: [], gen: 0 });
+  const tab = localStorage.getItem(`home.selectedTimeline.${user}`) || "for-you";
+  const ranked = localStorage.getItem(`home.followingSort.${user}`) !== "recent";
+  for (const t of document.querySelectorAll("[role=tab]")) {
+    t.setAttribute("aria-selected", String(t.dataset.pinnedTimeline === tab));
+    t.onclick = () => (localStorage.setItem(`home.selectedTimeline.${user}`, t.dataset.pinnedTimeline), location.reload());
+  }
+  const op = tab === "following" ? "HomeLatestTimelineQuery" : "HomeTimelineQuery";
+  const kind = (i) => i.__typename;
+  async function load(cursor) {
+    M.loading = true;
+    M.requests++;
+    const v = { count: 20, cursor: cursor || null, enableRanking: tab === "following" ? ranked : undefined, requestContext: cursor ? undefined : "launch" };
+    const url = `/graphql/q${op.length}/${op}?variables=${encodeURIComponent(JSON.stringify(v))}`;
+    M.urls.push(url);
+    const res = await fetch(url, { headers: { "x-client-transaction-id": "t" + M.requests, authorization: "Bearer x" } });
+    const json = await res.json();
+    for (const ins of json.data.home.home_timeline_urt.instructions) {
+      if (kind(ins) === "TimelineAddEntries") {
+        M.entries = M.entries.filter((e) => e.content.cursor_type !== "Bottom");
+        M.entries.push(...ins.entries.filter((e) => e.content.cursor_type !== "Top"));
+      } else if (kind(ins) === "TimelineTerminateTimeline" && ins.direction === "Bottom") M.atBottom = true;
+    }
+    M.loading = false;
+    draw();
+  }
+  const bottom = () => M.entries.find((e) => e.content.cursor_type === "Bottom")?.content.value;
+  function post(ic) {
+    const t = ic.tweet_results.result;
+    const o = t.legacy.retweeted_status_results?.result;
+    const shown = o ? o.tweet || o : t;
+    const u = shown.core.user_results.result.legacy;
+    return `<div role="article" data-href="/${u.screen_name}/status/${shown.rest_id}"><article role="none"><b>${u.name}</b> @${u.screen_name} <a id="p${shown.rest_id}-time" href="/${u.screen_name}/status/${shown.rest_id}">·</a><div class="txt">${shown.legacy.full_text}</div></article></div>`;
+  }
+  function draw() {
+    document.getElementById("feed").innerHTML = M.entries.filter((e) => !e.content.cursor_type).map((e) => {
+      const c = e.content;
+      const ics = c.itemContent ? [c.itemContent] : (c.items || []).map((i) => i.item.itemContent);
+      return `<li data-entry="${e.entry_id}">${ics.map((ic) => (ic.__typename === "TimelineTweet" ? post(ic) : `<div class="suggest">${e.entry_id}</div>`)).join("")}</li>`;
+    }).join("");
+    document.getElementById("spinner").textContent = M.atBottom || !bottom() ? "" : "Loading…";
+  }
+  addEventListener("scroll", () => {
+    const r = document.getElementById("spinner").getBoundingClientRect();
+    if (!M.loading && !M.atBottom && bottom() && r.top < innerHeight + 1200) load(bottom());
+  });
+  load(null);
+})();
+</script>
+</body>
+</html>
