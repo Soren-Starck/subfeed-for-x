@@ -28,7 +28,7 @@
    why it runs in the page's world, at document_start. */
 (() => {
   "use strict";
-  const VERSION = "0.11.1";
+  const VERSION = "0.11.2";
   const HOUR = 3600e3;
   const DAY = 24 * HOUR;
   const DAYS = 3; // the period, until you choose another
@@ -54,6 +54,10 @@
     return { on: false, min: false, seen: {} };
   }
   const S = read();
+  // Left by a diagnostic build used to port this to X's newer app.
+  try {
+    for (const k of ["subfeed.probe", "subfeed.probe4"]) localStorage.removeItem(k);
+  } catch {}
   let saveTimer = 0;
   // Writes what this tab read; the switches are taken from storage unless
   // this tab is the one flipping them, so a stale tab never undoes a toggle.
