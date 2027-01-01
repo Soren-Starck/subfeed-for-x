@@ -49,7 +49,7 @@ Firefox and Safari are not supported yet. If you want to port it, see [CONTRIBUT
 
 **Period** shows under Never twice while it is on: how far back Home goes, from 1 to 30 days. Away from X for a week? Set it to 7, with − and + or by typing the number, and Home reloads with every unread post of the week. It stays at what you chose, in this browser. X itself may stop serving Following before a long period is over, when the people you follow post a lot.
 
-**Read** shows under the period while Never twice is on: a ring for each day of the period, today last. A ring closes as you read that day's posts, and turns into a full dot once you have read every post Following had for that day. Today's share is next to the title. Point at another day to see its own.
+**Read** shows under the period while Never twice is on: a ring for each day of the period, today last. A ring closes as you read that day's posts, and turns into a full dot once you have read every post Following had for that day. Today's share is next to the title. Point at another day to see its own. A small bar under a ring marks the day you are at in the feed, and moves as you scroll.
 
 - A day counts the posts X loaded on Following for it, in this browser, before Never twice hides anything. A post read on another device or in another tab counts too.
 - A stretch X has not loaded yet keeps a day under 100%, even if you read everything around it. That happens when you stop scrolling before the posts you read last time. A day X has not loaded at all has an empty ring and no number.

@@ -28,7 +28,7 @@
    why it runs in the page's world, at document_start. */
 (() => {
   "use strict";
-  const VERSION = "0.11.2";
+  const VERSION = "0.12.0";
   const HOUR = 3600e3;
   const DAY = 24 * HOUR;
   const DAYS = 3; // the period, until you choose another
@@ -917,6 +917,7 @@
     const href = article.getAttribute("data-href") || article.querySelector('a[href*="/status/"] time')?.closest("a")?.getAttribute("href") || article.querySelector('a[id$="-time"][href*="/status/"]')?.getAttribute("href");
     return href?.match(STATUS)?.[1] || null;
   };
+  const POSTS = 'article[data-testid="tweet"], [role="article"][data-href*="/status/"]';
   const isPost = (el) => (el.tagName === "ARTICLE" ? el.getAttribute("data-testid") === "tweet" : el.matches('[role="article"][data-href*="/status/"]'));
   const io = new IntersectionObserver(
     (entries) => {
@@ -951,7 +952,7 @@
   }
   function scan() {
     for (const el of watched) if (!el.isConnected) unwatch(el);
-    for (const a of document.querySelectorAll('article[data-testid="tweet"], [role="article"][data-href*="/status/"]')) {
+    for (const a of document.querySelectorAll(POSTS)) {
       if (watched.has(a) || !isPost(a)) continue;
       const id = idOf(a);
       if (!id || id in S.seen) continue;
@@ -997,11 +998,11 @@
     }
     .step input:hover { background: var(--press); }
     .step input:focus { outline: 2px solid var(--accent); outline-offset: -2px; background: none; }
-    .row.seen:not([hidden]) { display: grid; gap: 12px; align-items: stretch; }
+    .row.seen:not([hidden]) { display: grid; gap: 12px; align-items: stretch; padding-bottom: 16px; }
     .head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
     .readout { color: var(--muted); font-size: 13px; line-height: 16px; white-space: nowrap; }
     .readout b { color: var(--fg); font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; margin-left: 6px; }
-    .rings { display: grid; grid-template-columns: repeat(7, 1fr); gap: 8px 0; justify-items: center; }
+    .rings { display: grid; grid-template-columns: repeat(7, 1fr); gap: 11px 0; justify-items: center; }
     .day { position: relative; width: 36px; height: 36px; display: grid; place-items: center; }
     .day svg { position: absolute; inset: 0; transform: rotate(-90deg); }
     .day circle { fill: none; stroke-width: 3.5; transition: stroke-dasharray 0.4s var(--ease), opacity 0.3s; }
@@ -1013,7 +1014,13 @@
     .name { position: relative; color: var(--muted); font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; transition: color 0.2s; }
     .today .name, .day:hover .name { color: var(--fg); }
     .full .name { color: #fff !important; }
-    @media (prefers-reduced-motion: reduce) { .day circle, .name { transition: none; } }
+    .day::after {
+      content: ""; position: absolute; left: 50%; bottom: -7px; width: 14px; height: 3px; margin-left: -7px; border-radius: 1.5px;
+      background: var(--fg); opacity: 0; transform: scaleX(0.3); transition: transform 0.25s var(--ease), opacity 0.2s;
+    }
+    .here::after { opacity: 1; transform: none; }
+    .here .name { color: var(--fg); }
+    @media (prefers-reduced-motion: reduce) { .day circle, .day::after, .name { transition: none; } }
     [aria-checked="true"] .knob { background: var(--accent); }
     [aria-checked="true"] .knob::after { transform: translateX(16px); }
   `;
@@ -1189,7 +1196,38 @@
     }
     plot.setAttribute("aria-label", shownDays.map((d, i) => `${dayName(i)}: ${d.value === null ? "not loaded" : valueText(d)}`).join(", "));
     showDay(hovered);
+    viewing();
   }
+  // A bar under the day you are at in the feed: the day, as the rings count
+  // it, of the post a third of the way down the screen, or of the nearest one
+  // Following served. Between posts (a page loading) it stays where it was.
+  let hereAt = 0; // that post's time (ms), 0 for none
+  function viewing() {
+    if (!ui || !S.on) return;
+    if (location.pathname !== "/home") hereAt = 0;
+    else {
+      const line = innerHeight / 3;
+      let near = Infinity;
+      let any = false;
+      let at = 0;
+      for (const el of document.querySelectorAll(POSTS)) {
+        const { top, bottom, height } = el.getBoundingClientRect();
+        if (!height || bottom <= 0 || top >= innerHeight) continue;
+        any = true;
+        const gap = Math.max(top - line, line - bottom, 0);
+        if (gap >= near) continue;
+        const t = F.posts[idOf(el)];
+        if (t) [near, at] = [gap, t * 1000];
+      }
+      if (any) hereAt = at;
+    }
+    for (const el of ui.seen.plot.querySelectorAll(".day")) {
+      const d = shownDays[Number(el.dataset.i)];
+      el.classList.toggle("here", hereAt >= d.start && hereAt < d.end);
+    }
+  }
+  let viewTimer = 0;
+  addEventListener("scroll", () => (viewTimer ||= setTimeout(() => ((viewTimer = 0), safely(viewing)), 100)), { passive: true, capture: true });
   // The day under the pointer, else today.
   function showDay(i) {
     hovered = i;
@@ -1310,7 +1348,7 @@
   function record() {
     layoutTimer ||= setTimeout(() => {
       layoutTimer = 0;
-      const seen = { column: layout(), menu: menu(), tabs: tabs(), bar: bottomBar(), posts: document.querySelectorAll('article[data-testid="tweet"], [role="article"][data-href*="/status/"]').length };
+      const seen = { column: layout(), menu: menu(), tabs: tabs(), bar: bottomBar(), posts: document.querySelectorAll(POSTS).length };
       const next = JSON.stringify(seen);
       if ((!seen.column && !seen.menu && !seen.tabs && !seen.bar) || next === recorded) return;
       recorded = next;
@@ -1410,6 +1448,7 @@
       caughtUp();
       record();
       if (S.on && ui && (chartDirty ? Date.now() - chartAt > 1000 : Date.now() - chartAt > 60e3)) drawChart();
+      else viewing();
     });
   }
   setInterval(tick, 500);
